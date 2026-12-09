@@ -6,12 +6,12 @@
 - 运行时频率/调速器/GPU 档位调校（performance / balanced / powersave）；
 - CPU 浮点/整数烤机；
 - **CDT Platform Key 7 冷启动降压**（真正的 CPU 降压路径）；
-- **GPU DTS pwrlevel 降压/超频补丁生成器**（需要重编 DTB/DTBO）。
+- **GPU pwrlevel 降压/超频**：直接原地补丁官方 `vendor_boot.img`，输出可 `fastboot flash` 的镜像；也保留 DTS 源码补丁给内核构建者。
 
 > 先说清楚硬件限制：SM8750 的 CPU 电压由 **SCMI perf 固件**管理，GPU 电压由 **RPMh ARC level** 管理。LineageOS 内核在运行时**没有** `mV` 写接口，任何声称能在用户态直接给 CPU/GPU 写电压的 App 都是假的。真正的降压只有两条路：
 >
 > 1. CPU：写 CDT 的 Platform Key 7，让固件在冷启动重新跑 SLT/ACD；
-> 2. GPU：改 DTS 的 `qcom,gpu-pwrlevels` 里的 `qcom,level`，重编 DTB/DTBO。
+> 2. GPU：改 `vendor_boot.img` 里 DTB 的 `qcom,gpu-pwrlevels` 的 `qcom,level`；官方镜像可以原地打补丁，直接刷。
 >
 > 本仓库把这两条路都做成了可审计的工具，而不是伪造一个“电压滑块”。
 
@@ -32,9 +32,11 @@
 | `suntune cdt uv --yes` | 写入 Platform Key 7（重启后生效） |
 | `suntune cdt restore --yes` | 还原原厂 CDT（重启后撤销） |
 | `suntune monitor` | 采样频率/温度 |
+| Actions → `lineage-vendor-boot` | 下载官方 `vendor_boot.img`，生成可直接刷的 GPU UV/OC 镜像 |
+| `node tools/patch-vendor-boot.mjs` | 本地对官方 `vendor_boot.img` 做原地 pwrlevel 补丁 |
 | `node tools/dts-tune.mjs list` | 查看 GPU speed-bin / pwrlevel 表 |
-| `node tools/dts-tune.mjs uv` | 生成 GPU 降压 DTS |
-| `node tools/dts-tune.mjs oc` | 生成 GPU 同电压超频 DTS |
+| `node tools/dts-tune.mjs uv` | 生成 GPU 降压 DTS（源码模式） |
+| `node tools/dts-tune.mjs oc` | 生成 GPU 同电压超频 DTS（源码模式） |
 
 模块内还带一个 KernelSU / APatch WebUI，可以直接看 CPU/GPU/温度并点按 profile。
 
@@ -110,43 +112,81 @@ su -c 'reboot'
 
 ---
 
-## GPU 降压 / 超频：DTS pwrlevel
+## GPU 降压 / 超频：直接刷 vendor_boot.img
 
-运行时 KGSL 只接受 `pwrlevel` 表里已有的频率：
+先纠正一个常见误解：**GPU pwrlevel 不在 `boot.img`，也不在 `dtbo.img`，而在 `vendor_boot.img` 的 DTB 里**。LineageOS 官方下载站给 hummer 单独提供：
 
-- `gpu_available_frequencies`
-- `max_gpuclk`
-- `min_pwrlevel` / `max_pwrlevel`
-- `gpuclk`
+- `boot.img`
+- `dtbo.img`
+- `vendor_boot.img` ← GPU pwrlevel 在这里
+- `init_boot` / `recovery` / `vbmeta` / `super_empty`
 
-超出表的 Hz 会被 `-ERANGE` 拒绝。所以 GPU 的“真超频/真降压”必须改 DTS：
+`vendor_boot.img` 里有 13 个 DTB（不同 board/SKU 变体），每个都带 `qcom,gpu-pwrlevels-0..5` 和 `qcom,gpu-freq` / `qcom,level`。`tools/patch-vendor-boot.mjs` 只改这些属性的 4/8 字节值，**不改镜像大小、头、ramdisk、bootconfig、DTB 结构**，所以输出可直接刷。
+
+### 云端生成（推荐）
+
+Actions → **lineage-vendor-boot** → Run workflow：
+
+- `build_date`：留空用最新，或填 `20261204`
+- `mode`：`uv` 或 `oc`
+- `bins`：`all` 或 `0,1`
+- `steps`：UV 降几个 RPMh 档位
+- `mhz`：OC 提多少 MHz
+
+工作流会：
+
+1. 从 `download.lineageos.org/api/v2/devices/hummer/builds` 选构建；
+2. 下载 `vendor_boot.img` 并校验官方 SHA-256；
+3. 改所有匹配 DTB 的 pwrlevel；
+4. 校验镜像大小不变、改动字节全部落在 DTB 区；
+5. 输出 `vendor_boot-<版本>-<日期>-<mode>.img`、`.sha256`、变更记录、`FLASH.txt`。
+
+### 刷入
+
+```bash
+# 备份当前 vendor_boot
+adb shell su -c 'dd if=/dev/block/by-name/vendor_boot of=/sdcard/vendor_boot-stock.img'
+
+# 查槽位
+fastboot getvar current-slot
+
+# 刷入（按实际槽位二选一）
+fastboot flash vendor_boot_a vendor_boot-24.0-20261204-uv.img
+fastboot flash vendor_boot_b vendor_boot-24.0-20261204-uv.img
+
+fastboot reboot
+```
+
+救砖：刷回官方 `vendor_boot.img`（下载站原文件）。
+
+### 注意
+
+- `uv` 的 `qcom,level` 是 **RPMh ARC 档位**，不是 mV；降 1 档可能是几十 mV。
+- `acd-level` 保持不变，偏保守；仍可能不稳定，必须逐档烤机。
+- `oc` 只改最高档频率，level/ACD 不变，属于同电压超频；GMU/时钟是否接受取决于个体。
+- vendor_boot 补丁与**具体 LineageOS 构建绑定**；OTA 后必须重新生成。
+- LineageOS `vbmeta` 使用 `--flags 3`（关闭 verity/verification），解锁状态通常可直接启动；如果失败，刷回官方 vendor_boot。
+- 不改 boot/dtbo/CDT；CPU 降压仍走模块里的 `suntune cdt`。
+
+### 源码模式（可选）
+
+如果你要自己编内核/DTB，仍可只生成 DTS 补丁：
 
 ```bash
 git clone --depth 1 -b lineage-24.0 \
   https://github.com/LineageOS/android_kernel_oneplus_sm8750-devicetrees.git
-cd SunTune
 
-# 查看 6 个 speed-bin 的完整表
 node tools/dts-tune.mjs list \
-  --file ../android_kernel_oneplus_sm8750-devicetrees/qcom/graphics/gpu/sun-gpu-pwrlevels.dtsi
+  --file android_kernel_oneplus_sm8750-devicetrees/qcom/graphics/gpu/sun-gpu-pwrlevels.dtsi
 
-# 每个档位降 1 个 RPMh level（ACD 不动）
 node tools/dts-tune.mjs uv --bins all --steps 1 --out sun-uv.dtsi \
-  --file ../android_kernel_oneplus_sm8750-devicetrees/qcom/graphics/gpu/sun-gpu-pwrlevels.dtsi
+  --file android_kernel_oneplus_sm8750-devicetrees/qcom/graphics/gpu/sun-gpu-pwrlevels.dtsi
 
-# 最高档 +50MHz（level/ACD 不动，同电压超频）
 node tools/dts-tune.mjs oc --bins all --mhz 50 --out sun-oc.dtsi \
-  --file ../android_kernel_oneplus_sm8750-devicetrees/qcom/graphics/gpu/sun-gpu-pwrlevels.dtsi
+  --file android_kernel_oneplus_sm8750-devicetrees/qcom/graphics/gpu/sun-gpu-pwrlevels.dtsi
 ```
 
-也可以在 Actions 里手动跑 **dts-patch** 工作流，直接下载 `.dtsi` / `.patch` / 表格。
-
-注意：
-
-- `qcom,level` 是 **RPMh ARC level**，不是 mV。降 1 档可能是几十 mV，不是 1 mV。
-- 只改 level、保留 `qcom,acd-level`，是偏保守的做法；仍可能不稳定。
-- `oc` 只改最高档频率，电压档位不变；GMU/时钟是否接受该频率取决于个体，必须真机烤机。
-- 生成的是 DTS 源文件，不是可直接刷的镜像。需要把它放回内核树，重编 `dtbo`/`boot` 并刷入。仓库不代编内核，避免把未验证的 DTB 直接推给你。
+Actions 里的 **dts-patch** 也能直接下载 `.dtsi` / `.patch`。
 
 ---
 
@@ -232,8 +272,9 @@ module/                 Magisk/KernelSU/APatch 模块
   webroot/              WebUI
 native/cdt/             cdt_tool 源码（Apache-2.0，来自 SunTuner）
 native/stress/          CPU 烤机源码
-tools/dts-tune.mjs      GPU pwrlevel 分析与 UV/OC 生成器
-.github/workflows/      云端编译 + DTS 补丁
+tools/dts-tune.mjs      GPU pwrlevel 分析与 DTS UV/OC 生成器
+tools/patch-vendor-boot.mjs  官方 vendor_boot.img 的 pwrlevel 原地补丁
+.github/workflows/      云端编译 + DTS 补丁 + vendor_boot 镜像
 ```
 
 ---
@@ -241,7 +282,8 @@ tools/dts-tune.mjs      GPU pwrlevel 分析与 UV/OC 生成器
 ## 已知限制
 
 - 只面向 **SM8750 / hummer / LineageOS 24**；其他机型不要刷。
-- 不编译内核、不生成 boot.img/dtbo.img；GPU 改动需要你自己接入内核构建。
+- 不编译内核；GPU 改动通过补丁官方 `vendor_boot.img` 实现，不生成 boot/dtbo。
+- vendor_boot 补丁与具体 LineageOS 构建绑定，OTA 后必须重新生成。
 - CPU 超频没有意义：SCMI 表最高就是 4.32GHz，没有用户态超频接口。
 - GPU 超频不保证 GMU 接受新增频率；`pwrlevel` 表和时钟/PLL 是两回事。
 - LineageOS OTA 后内核/DTB 可能变化，重新验证后再用。

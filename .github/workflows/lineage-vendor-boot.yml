@@ -1,0 +1,150 @@
+name: lineage-vendor-boot
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_date:
+        description: "LineageOS 构建日期（如 20261204），留空用最新"
+        default: ""
+      mode:
+        description: "uv（降 RPMh level）或 oc（提高最高频）"
+        type: choice
+        options: [uv, oc]
+        default: uv
+      bins:
+        description: "目标 speed-bin：all 或 0,1"
+        default: "all"
+      steps:
+        description: "uv 降低几个 RPMh 档位"
+        default: "1"
+      mhz:
+        description: "oc 提高多少 MHz"
+        default: "50"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lineage-vendor-boot
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Select official LineageOS build
+        run: |
+          set -euxo pipefail
+          curl -fsSL --retry 3 "https://download.lineageos.org/api/v2/devices/hummer/builds" -o builds.json
+          if [ -n "${{ inputs.build_date }}" ]; then
+            jq --arg d "${{ inputs.build_date }}" '[.[] | select(.date == $d)][0]' builds.json > selected.json
+          else
+            jq '.[0]' builds.json > selected.json
+          fi
+          test "$(jq -r '.date // empty' selected.json)" != ""
+          VB_URL="$(jq -r '.files[] | select(.filename == "vendor_boot.img") | .url' selected.json)"
+          VB_SHA="$(jq -r '.files[] | select(.filename == "vendor_boot.img") | .sha256' selected.json)"
+          BUILD_DATE="$(jq -r '.date' selected.json)"
+          VERSION="$(jq -r '.version' selected.json)"
+          test -n "$VB_URL" && test -n "$VB_SHA"
+          {
+            echo "VB_URL=$VB_URL"
+            echo "VB_SHA=$VB_SHA"
+            echo "BUILD_DATE=$BUILD_DATE"
+            echo "LOS_VERSION=$VERSION"
+          } >> "$GITHUB_ENV"
+          echo "selected LineageOS $VERSION $BUILD_DATE"
+          echo "$VB_URL"
+
+      - name: Download and verify vendor_boot.img
+        run: |
+          set -euxo pipefail
+          curl -fL --retry 3 --retry-all-errors -o vendor_boot.img "$VB_URL"
+          echo "$VB_SHA  vendor_boot.img" | sha256sum -c -
+          ls -lh vendor_boot.img
+
+      - name: Inspect before
+        run: |
+          set -euxo pipefail
+          node tools/patch-vendor-boot.mjs inspect --in vendor_boot.img --verbose > before.txt
+          cat before.txt
+
+      - name: Patch DTB pwrlevels
+        env:
+          MODE: ${{ inputs.mode }}
+          BINS: ${{ inputs.bins }}
+          STEPS: ${{ inputs.steps }}
+          MHZ: ${{ inputs.mhz }}
+        run: |
+          set -euxo pipefail
+          OUT="vendor_boot-${LOS_VERSION}-${BUILD_DATE}-${MODE}.img"
+          echo "OUT=$OUT" >> "$GITHUB_ENV"
+          node tools/patch-vendor-boot.mjs patch \
+            --in vendor_boot.img \
+            --out "$OUT" \
+            --mode "$MODE" \
+            --bins "$BINS" \
+            --steps "$STEPS" \
+            --mhz "$MHZ" | tee patch.log
+
+      - name: Verify patched image
+        run: |
+          set -euxo pipefail
+          test "$(stat -c %s vendor_boot.img)" = "$(stat -c %s "$OUT")"
+          node tools/patch-vendor-boot.mjs inspect --in "$OUT" --verbose > after.txt
+          diff -u before.txt after.txt > changes.diff || true
+          DTB_COUNT_BEFORE="$(grep -c '^DTB ' before.txt)"
+          DTB_COUNT_AFTER="$(grep -c '^DTB ' after.txt)"
+          test "$DTB_COUNT_BEFORE" = "$DTB_COUNT_AFTER"
+          DTB_OFF="$(awk '/dtb_offset:/ {print $2}' before.txt)"
+          FIRST_CHANGE="$(cmp -l vendor_boot.img "$OUT" | awk '{print $1}' | sort -n | head -1)"
+          test -n "$FIRST_CHANGE"
+          test "$FIRST_CHANGE" -gt "$DTB_OFF"
+          echo "dtb_offset=$DTB_OFF first_change=$FIRST_CHANGE dtbs=$DTB_COUNT_AFTER"
+          sha256sum "$OUT" | tee "$OUT.sha256"
+          {
+            echo "SunTune patched vendor_boot"
+            echo
+            echo "LineageOS: $LOS_VERSION $BUILD_DATE (hummer)"
+            echo "mode: ${{ inputs.mode }}  bins: ${{ inputs.bins }}  steps: ${{ inputs.steps }}  mhz: ${{ inputs.mhz }}"
+            echo "image: $OUT"
+            echo "sha256: $(sha256sum "$OUT" | awk '{print $1}')"
+            echo
+            echo "刷入前备份当前 vendor_boot："
+            echo "  adb shell su -c 'dd if=/dev/block/by-name/vendor_boot of=/sdcard/vendor_boot-stock.img'"
+            echo "  # 或保留官方 vendor_boot.img"
+            echo
+            echo "确认当前槽位并刷入："
+            echo "  fastboot getvar current-slot"
+            echo "  fastboot flash vendor_boot_a $OUT   # slot a"
+            echo "  fastboot flash vendor_boot_b $OUT   # slot b"
+            echo "  fastboot reboot"
+            echo
+            echo "救砖："
+            echo "  fastboot flash vendor_boot <官方 vendor_boot.img>"
+            echo
+            echo "注意：只改 DTB 里的 qcom,gpu-freq/qcom,level；镜像大小、头、ramdisk、bootconfig 未变。"
+            echo "LineageOS vbmeta 使用 --flags 3（关闭 verity/verification），解锁状态下通常可直接启动。"
+          } > FLASH.txt
+          cat FLASH.txt
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vendor_boot-${{ env.BUILD_DATE }}-${{ inputs.mode }}
+          path: |
+            vendor_boot-*.img
+            vendor_boot-*.img.sha256
+            vendor_boot-*.img.changes.txt
+            before.txt
+            after.txt
+            changes.diff
+            patch.log
+            FLASH.txt
+          if-no-files-found: error
+          retention-days: 30

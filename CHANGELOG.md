@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- 新增 `lineage-vendor-boot` 工作流：从官方 LineageOS hummer 构建下载 `vendor_boot.img`，校验 SHA-256，原地修改 13 个 DTB 的 GPU pwrlevel，输出可直接 `fastboot flash vendor_boot` 的 UV/OC 镜像。
+- 新增 `tools/patch-vendor-boot.mjs`：解析 vendor_boot v4 头与 FDT，支持 uv/oc、按 bin 选择、变更记录；只改属性值，镜像大小/布局不变。
+- README 补充 boot.img / dtbo.img / vendor_boot.img 的区别与刷入/回滚流程。
+
 ## 0.1.1
 
 - 模块 zip 打包 `LICENSE` / `NOTICE`，与 Apache-2.0 的二进制分发要求一致。
