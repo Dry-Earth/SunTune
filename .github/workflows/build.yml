@@ -57,6 +57,7 @@ jobs:
           CC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
           mkdir -p dist/module/bin dist/module/webroot
           cp module/module.prop module/customize.sh module/service.sh module/action.sh module/uninstall.sh dist/module/
+          cp LICENSE NOTICE dist/module/
           cp module/bin/suntune dist/module/bin/
           cp -r module/webroot/. dist/module/webroot/
 
