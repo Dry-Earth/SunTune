@@ -102,7 +102,7 @@ jobs:
           DTB_COUNT_AFTER="$(grep -c '^DTB ' after.txt)"
           test "$DTB_COUNT_BEFORE" = "$DTB_COUNT_AFTER"
           DTB_OFF="$(awk '/dtb_offset:/ {print $2}' before.txt)"
-          FIRST_CHANGE="$(cmp -l vendor_boot.img "$OUT" | awk '{print $1}' | sort -n | head -1)"
+          FIRST_CHANGE="$(cmp -l vendor_boot.img "$OUT" | awk '{print $1}' | sort -n | head -1 || true)"
           test -n "$FIRST_CHANGE"
           test "$FIRST_CHANGE" -gt "$DTB_OFF"
           echo "dtb_offset=$DTB_OFF first_change=$FIRST_CHANGE dtbs=$DTB_COUNT_AFTER"
