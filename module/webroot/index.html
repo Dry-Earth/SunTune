@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SunTune</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div>
+    <h1>SunTune</h1>
+    <p class="sub">SM8750 · CPU/GPU 分析与调校</p>
+  </div>
+  <button id="refresh" class="ghost">刷新</button>
+</header>
+
+<main>
+  <section class="card hero" id="device-card">
+    <div class="hero-row"><span class="label">设备</span><span id="device">-</span></div>
+    <div class="hero-row"><span class="label">SoC</span><span id="soc">-</span></div>
+    <div class="hero-row"><span class="label">ROM</span><span id="rom">-</span></div>
+    <div class="hero-row"><span class="label">内核</span><span id="kernel">-</span></div>
+  </section>
+
+  <div class="grid">
+    <section class="card">
+      <h2>CPU</h2>
+      <div id="cpu" class="table-wrap"><p class="muted">读取中…</p></div>
+    </section>
+    <section class="card">
+      <h2>GPU</h2>
+      <div id="gpu" class="table-wrap"><p class="muted">读取中…</p></div>
+    </section>
+  </div>
+
+  <section class="card">
+    <h2>热区</h2>
+    <div id="thermal" class="table-wrap"><p class="muted">读取中…</p></div>
+  </section>
+
+  <section class="card">
+    <h2>调控</h2>
+    <div class="actions">
+      <button data-cmd="suntune profile performance">性能</button>
+      <button data-cmd="suntune profile balanced">均衡</button>
+      <button data-cmd="suntune profile powersave">省电</button>
+      <button data-cmd="suntune reset" class="ghost">恢复原厂</button>
+      <button data-cmd="suntune stress --seconds 30 --type fp" class="warn">30s 浮点烤机</button>
+    </div>
+    <p class="muted">频率上限/调速器可写；电压由 SCMI/RPMh 固件管理，这里不会写 mV。</p>
+  </section>
+
+  <section class="card">
+    <h2>CDT / 冷启动降压</h2>
+    <p class="muted">
+      Platform Key 7 让固件在冷启动执行 SLT/ACD。写入前必须先备份，重启后生效。
+      恢复原厂 CDT 后再次重启即可撤销。仅在确认有 fastboot/原厂固件救砖路径时操作。
+    </p>
+    <div class="actions">
+      <button data-cmd="suntune cdt status" class="ghost">查看状态</button>
+      <button data-cmd="suntune cdt backup">备份 CDT</button>
+      <button data-cmd="suntune cdt uv --yes" class="danger">开启降压</button>
+      <button data-cmd="suntune cdt restore --yes" class="danger">还原 CDT</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>输出</h2>
+    <pre id="log">就绪。</pre>
+  </section>
+</main>
+
+<script src="app.js"></script>
+</body>
+</html>

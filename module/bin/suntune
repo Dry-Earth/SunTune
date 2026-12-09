@@ -1,0 +1,658 @@
+#!/system/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# SunTune CLI for SM8750 / OnePlus Ace 5 Pro (hummer) on LineageOS 24.
+#
+# The tool is deliberately conservative: it only writes sysfs knobs that the
+# running kernel exposes, and it never invents a voltage value.  CPU voltage on
+# this platform is owned by the SCMI firmware; the only userspace path to a
+# real CPU undervolt is the firmware ACD flag (CDT Platform Key 7), handled by
+# bin/cdt_tool.
+
+set -u
+
+SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)
+MODDIR=$(CDPATH= cd -- "$SELF_DIR/.." 2>/dev/null && pwd)
+STATE_DIR=${SUNTUNE_STATE:-/data/adb/suntune}
+ORIG="$STATE_DIR/original.env"
+LOG="$STATE_DIR/suntune.log"
+CDT_BACKUP="$STATE_DIR/cdt-orig.bin"
+CDT_TOOL="$MODDIR/bin/cdt_tool"
+STRESS_BIN="$MODDIR/bin/suntune-stress"
+
+mkdir -p "$STATE_DIR" 2>/dev/null || true
+
+log() {
+	printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$LOG" 2>/dev/null || true
+}
+
+info() { printf '%s\n' "$*"; }
+warn() { printf '警告: %s\n' "$*" >&2; }
+die() {
+	printf '错误: %s\n' "$*" >&2
+	log "ERROR: $*"
+	exit 1
+}
+
+need_root() {
+	[ "$(id -u 2>/dev/null)" = "0" ] || die "需要 root。请用 su -c '$0 $*' 运行。"
+}
+
+prop() { getprop "$1" 2>/dev/null || true; }
+
+readattr() {
+	if [ -r "$1" ]; then
+		cat "$1" 2>/dev/null
+	else
+		printf '%s' "${2:--}"
+	fi
+}
+
+is_num() {
+	case "${1:-}" in
+	'' | *[!0-9]*) return 1 ;;
+	*) return 0 ;;
+	esac
+}
+
+num_or_null() {
+	if is_num "${1:-}"; then
+		printf '%s' "$1"
+	else
+		printf 'null'
+	fi
+}
+
+json_escape() {
+	printf '%s' "${1:-}" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr '\n\r\t' '   '
+}
+
+first_word() {
+	# shellcheck disable=SC2086
+	set -- $1
+	[ $# -gt 0 ] && printf '%s' "$1"
+}
+
+last_word() {
+	# shellcheck disable=SC2086
+	set -- $1
+	[ $# -gt 0 ] || return 0
+	eval "printf '%s' \"\${$#}\""
+}
+
+cpu_policies() {
+	for p in /sys/devices/system/cpu/cpufreq/policy*; do
+		[ -d "$p" ] && printf '%s\n' "$p"
+	done
+}
+
+gpu_dir() {
+	for d in /sys/class/kgsl/kgsl-3d0 /sys/devices/platform/*kgsl*/kgsl-3d0; do
+		[ -d "$d" ] && {
+			printf '%s\n' "$d"
+			return 0
+		}
+	done
+	return 1
+}
+
+cpu_available() {
+	readattr "$1/scaling_available_frequencies" "$(readattr "$1/cpuinfo_max_freq" '')"
+}
+
+gpu_available() {
+	g=$(gpu_dir) || return 1
+	readattr "$g/gpu_available_frequencies" "" | tr '\n' ' '
+}
+
+gpu_pwr_count() {
+	g=$(gpu_dir) || return 1
+	n=$(wc -w <"$g/gpu_available_frequencies" 2>/dev/null || echo 0)
+	is_num "$n" && printf '%s' "$n" || printf '0'
+}
+
+max_temp() {
+	max=-127000
+	for z in /sys/class/thermal/thermal_zone*; do
+		[ -d "$z" ] || continue
+		t=$(readattr "$z/temp" "")
+		case "$t" in
+		'' | *[!-0-9]*) continue ;;
+		esac
+		[ "$t" -gt "$max" ] && max=$t
+	done
+	[ "$max" -gt -127000 ] && printf '%s' "$max"
+}
+
+thermal_json() {
+	sep=""
+	printf '['
+	for z in /sys/class/thermal/thermal_zone*; do
+		[ -d "$z" ] || continue
+		type=$(readattr "$z/type" "")
+		temp=$(readattr "$z/temp" "")
+		is_num "$temp" || continue
+		printf '%s{"type":"%s","temp":%s}' "$sep" "$(json_escape "$type")" "$temp"
+		sep=","
+	done
+	printf ']'
+}
+
+cpu_json() {
+	sep=""
+	printf '['
+	for p in $(cpu_policies); do
+		idx=${p##*policy}
+		cpus=$(readattr "$p/related_cpus" "")
+		gov=$(readattr "$p/scaling_governor" "-")
+		drv=$(readattr "$p/scaling_driver" "-")
+		cur=$(readattr "$p/scaling_cur_freq" "")
+		min=$(readattr "$p/scaling_min_freq" "")
+		max=$(readattr "$p/scaling_max_freq" "")
+		avail=$(cpu_available "$p" "" | tr '\n' ' ')
+		printf '%s{"policy":"policy%s","cpus":"%s","governor":"%s","driver":"%s","cur":%s,"min":%s,"max":%s,"available":"%s"}' \
+			"$sep" "$idx" "$(json_escape "$cpus")" "$(json_escape "$gov")" \
+			"$(json_escape "$drv")" "$(num_or_null "$cur")" "$(num_or_null "$min")" \
+			"$(num_or_null "$max")" "$(json_escape "$avail")"
+		sep=","
+	done
+	printf ']'
+}
+
+gpu_json() {
+	g=$(gpu_dir) || {
+		printf '{"present":false}'
+		return
+	}
+	model=$(readattr "$g/gpu_model" "-")
+	freqs=$(readattr "$g/gpu_available_frequencies" "" | tr '\n' ' ')
+	cur=$(readattr "$g/gpuclk" "")
+	maxclk=$(readattr "$g/max_gpuclk" "")
+	minp=$(readattr "$g/min_pwrlevel" "")
+	maxp=$(readattr "$g/max_pwrlevel" "")
+	thermalp=$(readattr "$g/thermal_pwrlevel" "")
+	temp=$(readattr "$g/temp" "")
+	busy=$(readattr "$g/gpu_busy_percentage" "")
+	dfcur=$(readattr "$g/devfreq/cur_freq" "")
+	dfmin=$(readattr "$g/devfreq/min_freq" "")
+	dfmax=$(readattr "$g/devfreq/max_freq" "")
+	dfgov=$(readattr "$g/devfreq/governor" "-")
+	printf '{"present":true,"model":"%s","available":"%s","cur":%s,"max_gpuclk":%s,"min_pwrlevel":%s,"max_pwrlevel":%s,"thermal_pwrlevel":%s,"temp":%s,"busy":%s,"devfreq":{"cur":%s,"min":%s,"max":%s,"governor":"%s"}}' \
+		"$(json_escape "$model")" "$(json_escape "$freqs")" "$(num_or_null "$cur")" \
+		"$(num_or_null "$maxclk")" "$(num_or_null "$minp")" "$(num_or_null "$maxp")" \
+		"$(num_or_null "$thermalp")" "$(num_or_null "$temp")" "$(num_or_null "$busy")" \
+		"$(num_or_null "$dfcur")" "$(num_or_null "$dfmin")" "$(num_or_null "$dfmax")" \
+		"$(json_escape "$dfgov")"
+}
+
+cdt_json() {
+	dev=$(cdt_dev 2>/dev/null || true)
+	if [ -n "$dev" ]; then present=true; else present=false; fi
+	if [ -f "$CDT_BACKUP" ]; then backed=true; else backed=false; fi
+	printf '{"device":"%s","present":%s,"backup":"%s","backup_exists":%s}' \
+		"$(json_escape "$dev")" "$present" "$(json_escape "$CDT_BACKUP")" "$backed"
+}
+
+json_report() {
+	printf '{"schema":"suntune/1","timestamp":"%s",' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+	printf '"device":{"model":"%s","device":"%s","soc":"%s","rom":"%s","slot":"%s"},' \
+		"$(json_escape "$(prop ro.product.model)")" \
+		"$(json_escape "$(prop ro.product.device)")" \
+		"$(json_escape "$(prop ro.soc.model)")" \
+		"$(json_escape "$(prop ro.build.display.id)")" \
+		"$(json_escape "$(prop ro.boot.slot_suffix)")"
+	printf '"kernel":{"release":"%s","page_size":"%s"},"cpu":' \
+		"$(json_escape "$(uname -r)")" "$(json_escape "$(getconf PAGESIZE 2>/dev/null || echo '?')")"
+	cpu_json
+	printf ',"gpu":'
+	gpu_json
+	printf ',"thermal":'
+	thermal_json
+	printf ',"cdt":'
+	cdt_json
+	printf '}\n'
+}
+
+analyze() {
+	need_root
+	model=$(prop ro.product.model)
+	device=$(prop ro.product.device)
+	soc=$(prop ro.soc.model)
+	rom=$(prop ro.build.display.id)
+	lineage=$(prop ro.lineage.version)
+	kernel=$(uname -r)
+	page=$(getconf PAGESIZE 2>/dev/null || echo '?')
+	slot=$(prop ro.boot.slot_suffix)
+
+	printf 'SunTune 设备分析\n'
+	printf '设备: %s (%s)  SoC: %s\n' "${model:--}" "${device:--}" "${soc:--}"
+	printf 'ROM : %s\n' "${lineage:-${rom:--}}"
+	printf '内核: %s  页大小: %s  槽位: %s\n' "$kernel" "$page" "${slot:- -}"
+
+	printf '\nCPU\n'
+	printf '%-10s %-14s %-10s %12s %12s %12s\n' policy cpus governor min max cur
+	for p in $(cpu_policies); do
+		idx=${p##*policy}
+		cpus=$(readattr "$p/related_cpus" "-")
+		gov=$(readattr "$p/scaling_governor" "-")
+		min=$(readattr "$p/scaling_min_freq" "-")
+		max=$(readattr "$p/scaling_max_freq" "-")
+		cur=$(readattr "$p/scaling_cur_freq" "-")
+		printf '%-10s %-14s %-10s %12s %12s %12s\n' "policy$idx" "$cpus" "$gov" "$min" "$max" "$cur"
+	done
+
+	printf '\nGPU\n'
+	if g=$(gpu_dir); then
+		printf '型号: %s\n' "$(readattr "$g/gpu_model" "-")"
+		printf '频率表: %s\n' "$(readattr "$g/gpu_available_frequencies" "-" | tr '\n' ' ')"
+		printf '当前: %s  Hz   上限: %s Hz   devfreq: %s Hz\n' \
+			"$(readattr "$g/gpuclk" "-")" "$(readattr "$g/max_gpuclk" "-")" \
+			"$(readattr "$g/devfreq/cur_freq" "-")"
+		printf 'pwrlevel: min=%s max=%s thermal=%s  调速器: %s\n' \
+			"$(readattr "$g/min_pwrlevel" "-")" "$(readattr "$g/max_pwrlevel" "-")" \
+			"$(readattr "$g/thermal_pwrlevel" "-")" "$(readattr "$g/devfreq/governor" "-")"
+		printf '温度: %s  负载: %s%%\n' "$(readattr "$g/temp" "-")" "$(readattr "$g/gpu_busy_percentage" "-")"
+	else
+		printf '未找到 /sys/class/kgsl/kgsl-3d0\n'
+	fi
+
+	printf '\n热区（前 12 个最热）\n'
+	for z in /sys/class/thermal/thermal_zone*; do
+		[ -d "$z" ] || continue
+		t=$(readattr "$z/temp" "")
+		is_num "$t" || continue
+		printf '%s|%s\n' "$t" "$(readattr "$z/type" "-")"
+	done | sort -nr | head -12 | while IFS='|' read -r t type; do
+		printf '%-30s %6s mC  (%s C)\n' "$type" "$t" "$((t / 1000))"
+	done
+
+	printf '\n说明\n'
+	printf '  CPU 频点由 SCMI perf 域管理，电压由固件决定；用户态没有 per-OPP 电压节点。\n'
+	printf '  CPU 真正的降压路径是 CDT Platform Key 7（固件冷启动 ACD），见 suntune cdt。\n'
+	printf '  GPU 频率只能落在 pwrlevel 表内；GPU 降压/超频需要改 DTS qcom,gpu-pwrlevels 并重编 DTB。\n'
+	printf '  运行 suntune report --json 可获得 WebUI 使用的结构化数据。\n'
+}
+
+save_original() {
+	need_root
+	[ -f "$ORIG" ] && return 0
+	mkdir -p "$STATE_DIR"
+	{
+		printf 'SAVED_AT="%s"\n' "$(date '+%Y-%m-%d %H:%M:%S')"
+		printf 'SAVED_BOOT="%s"\n' "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo '?')"
+		for p in $(cpu_policies); do
+			i=${p##*policy}
+			printf 'CPU%s_GOV="%s"\n' "$i" "$(readattr "$p/scaling_governor" "")"
+			printf 'CPU%s_MIN="%s"\n' "$i" "$(readattr "$p/scaling_min_freq" "")"
+			printf 'CPU%s_MAX="%s"\n' "$i" "$(readattr "$p/scaling_max_freq" "")"
+		done
+		if g=$(gpu_dir); then
+			printf 'GPU_MIN_PWR="%s"\n' "$(readattr "$g/min_pwrlevel" "")"
+			printf 'GPU_MAX_PWR="%s"\n' "$(readattr "$g/max_pwrlevel" "")"
+			printf 'GPU_PWRSCALE="%s"\n' "$(readattr "$g/pwrscale" "")"
+			printf 'GPU_GOV="%s"\n' "$(readattr "$g/devfreq/governor" "")"
+			printf 'GPU_MIN_FREQ="%s"\n' "$(readattr "$g/devfreq/min_freq" "")"
+			printf 'GPU_MAX_FREQ="%s"\n' "$(readattr "$g/devfreq/max_freq" "")"
+		fi
+	} >"$ORIG.tmp" 2>/dev/null
+	mv "$ORIG.tmp" "$ORIG"
+	chmod 600 "$ORIG" 2>/dev/null || true
+	info "已保存当前设置为原厂基线: $ORIG"
+}
+
+restore_original() {
+	need_root
+	[ -f "$ORIG" ] || {
+		warn "没有找到原厂基线，先执行 suntune profile performance 或重启后再试。"
+		return 1
+	}
+	# shellcheck disable=SC1090
+	. "$ORIG"
+	for p in $(cpu_policies); do
+		i=${p##*policy}
+		eval "min=\${CPU${i}_MIN:-}"
+		eval "max=\${CPU${i}_MAX:-}"
+		eval "gov=\${CPU${i}_GOV:-}"
+		if is_num "$max"; then printf '%s\n' "$max" >"$p/scaling_max_freq" 2>/dev/null || true; fi
+		if is_num "$min"; then printf '%s\n' "$min" >"$p/scaling_min_freq" 2>/dev/null || true; fi
+		if [ -n "$gov" ]; then printf '%s\n' "$gov" >"$p/scaling_governor" 2>/dev/null || true; fi
+	done
+	if g=$(gpu_dir); then
+		[ -n "${GPU_MAX_PWR:-}" ] && printf '%s\n' "$GPU_MAX_PWR" >"$g/max_pwrlevel" 2>/dev/null || true
+		[ -n "${GPU_MIN_PWR:-}" ] && printf '%s\n' "$GPU_MIN_PWR" >"$g/min_pwrlevel" 2>/dev/null || true
+		[ -n "${GPU_PWRSCALE:-}" ] && printf '%s\n' "$GPU_PWRSCALE" >"$g/pwrscale" 2>/dev/null || true
+		[ -n "${GPU_GOV:-}" ] && printf '%s\n' "$GPU_GOV" >"$g/devfreq/governor" 2>/dev/null || true
+		[ -n "${GPU_MAX_FREQ:-}" ] && printf '%s\n' "$GPU_MAX_FREQ" >"$g/devfreq/max_freq" 2>/dev/null || true
+		[ -n "${GPU_MIN_FREQ:-}" ] && printf '%s\n' "$GPU_MIN_FREQ" >"$g/devfreq/min_freq" 2>/dev/null || true
+	fi
+	log "restored original settings"
+	info "已恢复原厂基线设置。"
+}
+
+set_gpu_max_pwrlevel() {
+	# index semantics: 0 = highest frequency, larger = lower frequency.
+	# max_pwrlevel is the lowest allowed frequency, min_pwrlevel the highest.
+	g=$(gpu_dir) || return 0
+	printf '%s\n' "$1" >"$g/max_pwrlevel" 2>/dev/null || warn "写入 max_pwrlevel 失败"
+	printf '%s\n' "$2" >"$g/min_pwrlevel" 2>/dev/null || warn "写入 min_pwrlevel 失败"
+}
+
+apply_profile() {
+	name=${1:-}
+	case "$name" in
+	performance) ;;
+	balanced) ;;
+	powersave) ;;
+	*) die "未知 profile: ${name:-}（performance|balanced|powersave|reset）" ;;
+	esac
+
+	need_root
+	if [ "$name" = "balanced" ] || [ "$name" = "reset" ]; then
+		restore_original
+		[ "$name" = "reset" ] && info "如需清除基线文件，删除 $ORIG"
+		return 0
+	fi
+
+	save_original
+
+	for p in $(cpu_policies); do
+		i=${p##*policy}
+		avail=$(readattr "$p/scaling_available_governors" "")
+		if [ "$name" = "performance" ]; then
+			case " $avail " in *" performance "*) gov=performance ;; *) gov=walt ;; esac
+			min=$(readattr "$p/cpuinfo_min_freq" "")
+			max=$(readattr "$p/cpuinfo_max_freq" "")
+			is_num "$max" && printf '%s\n' "$max" >"$p/scaling_max_freq" 2>/dev/null || true
+			is_num "$max" && printf '%s\n' "$max" >"$p/scaling_min_freq" 2>/dev/null || true
+			printf '%s\n' "$gov" >"$p/scaling_governor" 2>/dev/null || true
+			log "cpu$i performance gov=$gov freq=$max"
+		else
+			case " $avail " in *" schedutil "*) gov=schedutil ;; *) gov=walt ;; esac
+			min=$(readattr "$p/cpuinfo_min_freq" "")
+			availf=$(cpu_available "$p" "")
+			# shellcheck disable=SC2086
+			set -- $availf
+			n=$#
+			if [ "$n" -gt 0 ]; then
+				idx=$((n / 3))
+				[ "$idx" -lt 1 ] && idx=1
+				[ "$idx" -ge "$n" ] && idx=$((n - 1))
+				eval "target=\${$((idx + 1))}"
+			else
+				target=$(readattr "$p/cpuinfo_max_freq" "")
+			fi
+			is_num "$min" && printf '%s\n' "$min" >"$p/scaling_min_freq" 2>/dev/null || true
+			is_num "$target" && printf '%s\n' "$target" >"$p/scaling_max_freq" 2>/dev/null || true
+			printf '%s\n' "$gov" >"$p/scaling_governor" 2>/dev/null || true
+			log "cpu$i powersave gov=$gov max=$target"
+		fi
+	done
+
+	if g=$(gpu_dir); then
+		n=$(gpu_pwr_count)
+		last=$((n - 1))
+		[ "$last" -lt 0 ] && last=0
+		if [ "$name" = "performance" ]; then
+			set_gpu_max_pwrlevel 0 0
+			maxf=$(first_word "$(gpu_available)")
+			[ -n "$maxf" ] && printf '%s\n' "$maxf" >"$g/gpuclk" 2>/dev/null || true
+			printf '1\n' >"$g/pwrscale" 2>/dev/null || true
+			log "gpu performance pwrlevel=0 freq=$maxf"
+		else
+			mid=$((n / 2))
+			[ "$mid" -lt 1 ] && mid=1
+			[ "$mid" -gt "$last" ] && mid=$last
+			set_gpu_max_pwrlevel "$last" "$mid"
+			printf '1\n' >"$g/pwrscale" 2>/dev/null || true
+			log "gpu powersave max_pwrlevel=$last min_pwrlevel=$mid"
+		fi
+	fi
+
+	info "已应用 profile: $name"
+	info "运行 suntune analyze 查看当前状态；suntune profile balanced 恢复。"
+}
+
+cmd_stress() {
+	need_root
+	secs=30
+	workers=0
+	type=int
+	cpus=""
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--seconds)
+			secs=${2:-30}
+			shift 2
+			;;
+		--cpu)
+			workers=${2:-0}
+			shift 2
+			;;
+		--type)
+			type=${2:-int}
+			shift 2
+			;;
+		--cpus)
+			cpus=${2:-}
+			shift 2
+			;;
+		*)
+			die "stress 未知参数: $1"
+			;;
+		esac
+	done
+	is_num "$secs" || die "--seconds 必须是数字"
+	is_num "$workers" || die "--cpu 必须是数字"
+
+	before=$(max_temp)
+	printf '烤机前最高温: %s mC\n' "${before:--}"
+	if [ -x "$STRESS_BIN" ]; then
+		if [ -n "$cpus" ]; then
+			"$STRESS_BIN" --seconds "$secs" --type "$type" --cpus "$cpus"
+		else
+			"$STRESS_BIN" --seconds "$secs" --type "$type" --cpu "$workers"
+		fi
+	else
+		warn "未找到 suntune-stress，使用 shell 忙循环"
+		n=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)
+		is_num "$workers" && [ "$workers" -gt 0 ] || workers=$n
+		pids=""
+		i=0
+		while [ "$i" -lt "$workers" ]; do
+			if command -v taskset >/dev/null 2>&1; then
+				taskset -c "$i" sh -c 'while :; do :; done' &
+			else
+				sh -c 'while :; do :; done' &
+			fi
+			pids="$pids $!"
+			i=$((i + 1))
+		done
+		sleep "$secs"
+		# shellcheck disable=SC2086
+		kill $pids 2>/dev/null || true
+		# shellcheck disable=SC2086
+		wait $pids 2>/dev/null || true
+	fi
+	after=$(max_temp)
+	printf '烤机后最高温: %s mC\n' "${after:--}"
+	log "stress seconds=$secs workers=$workers type=$type before=$before after=$after"
+}
+
+cdt_dev() {
+	for d in /dev/block/by-name/cdt /dev/block/bootdevice/by-name/cdt; do
+		[ -e "$d" ] && {
+			printf '%s\n' "$d"
+			return 0
+		}
+	done
+	return 1
+}
+
+cdt_run() {
+	if [ ! -x "$CDT_TOOL" ]; then
+		die "缺少 $CDT_TOOL（请重新安装模块）"
+	fi
+	slot=$(prop ro.boot.slot_suffix)
+	xbl=""
+	for p in "/dev/block/by-name/xbl_config${slot}" /dev/block/by-name/xbl_config /dev/block/bootdevice/by-name/xbl_config; do
+		[ -e "$p" ] && {
+			xbl=$p
+			break
+		}
+	done
+	if [ -n "$xbl" ]; then
+		SUNTUNER_XBL_CONFIG="$xbl" "$CDT_TOOL" "$@"
+	else
+		"$CDT_TOOL" "$@"
+	fi
+}
+
+cmd_cdt() {
+	need_root
+	sub=${1:-status}
+	[ $# -gt 0 ] && shift
+	dev=$(cdt_dev) || die "未找到 cdt 分区（/dev/block/by-name/cdt）"
+
+	case "$sub" in
+	status)
+		info "CDT 分区: $dev"
+		info "备份: $CDT_BACKUP ($([ -f "$CDT_BACKUP" ] && echo 存在 || echo 不存在))"
+		cdt_run status "$dev" "$CDT_BACKUP" 2>&1 || true
+		;;
+	backup)
+		force=0
+		[ "${1:-}" = "--force" ] && force=1
+		if [ -f "$CDT_BACKUP" ] && [ "$force" -ne 1 ]; then
+			die "备份已存在：$CDT_BACKUP（覆盖请加 --force）"
+		fi
+		tmp="$CDT_BACKUP.tmp"
+		rm -f "$tmp"
+		cdt_run backup "$dev" "$tmp" 2>&1 || die "备份失败"
+		[ -s "$tmp" ] || die "备份文件为空"
+		mv "$tmp" "$CDT_BACKUP"
+		chmod 600 "$CDT_BACKUP" 2>/dev/null || true
+		sha=$(sha256sum "$CDT_BACKUP" 2>/dev/null | awk '{print $1}')
+		info "已备份到 $CDT_BACKUP"
+		info "SHA-256: ${sha:--}"
+		;;
+	uv | enable)
+		[ "${1:-}" = "--yes" ] || die "写入 CDT 有风险。确认已备份后加 --yes。"
+		[ -f "$CDT_BACKUP" ] || die "没有原厂备份，先运行 suntune cdt backup"
+		info "正在写入 Platform Key 7 ..."
+		out=$(cdt_run enable "$dev" "$CDT_BACKUP" 2>&1)
+		rc=$?
+		printf '%s\n' "$out"
+		case "$out" in
+		*CDT_RESULT=verified*)
+			info "写入并校验成功。重启后固件会在冷启动执行 SLT/ACD。"
+			;;
+		*)
+			warn "写入结果未确认（退出码 $rc），不要重启前反复尝试。"
+			;;
+		esac
+		;;
+	restore)
+		[ "${1:-}" = "--yes" ] || die "还原 CDT 会改分区。确认后加 --yes。"
+		[ -f "$CDT_BACKUP" ] || die "没有备份，无法还原"
+		out=$(cdt_run restore "$dev" "$CDT_BACKUP" 2>&1)
+		rc=$?
+		printf '%s\n' "$out"
+		case "$out" in
+		*CDT_RESULT=verified*) info "已从备份还原。重启后恢复原厂电压。" ;;
+		*) warn "还原结果未确认（退出码 $rc）" ;;
+		esac
+		;;
+	selftest)
+		cdt_run selftest
+		;;
+	*)
+		die "用法: suntune cdt status|backup|uv|restore|selftest"
+		;;
+	esac
+}
+
+cmd_report() {
+	if [ "${1:-}" = "--json" ]; then
+		json_report
+	else
+		analyze
+	fi
+}
+
+cmd_monitor() {
+	need_root
+	interval=${1:-2}
+	count=${2:-0}
+	is_num "$interval" || die "interval 必须是数字"
+	is_num "$count" || die "count 必须是数字"
+	i=0
+	while :; do
+		cpu=""
+		for p in $(cpu_policies); do
+			cpu="$cpu $(readattr "$p/scaling_cur_freq" '-')"
+		done
+		g=$(gpu_dir) || g=""
+		if [ -n "$g" ]; then
+			gpu=$(readattr "$g/gpuclk" "-")
+			gt=$(readattr "$g/temp" "-")
+			gb=$(readattr "$g/gpu_busy_percentage" "-")
+		else
+			gpu="-"; gt="-"; gb="-"
+		fi
+		printf '%s cpu:%s gpu:%s gpu_temp:%s gpu_busy:%s max_temp:%s\n' \
+			"$(date '+%H:%M:%S')" "$cpu" "$gpu" "$gt" "$gb" "$(max_temp)"
+		i=$((i + 1))
+		[ "$count" -gt 0 ] && [ "$i" -ge "$count" ] && break
+		sleep "$interval"
+	done
+}
+
+usage() {
+	cat <<'EOF'
+SunTune - SM8750 CPU/GPU 分析与调校
+
+用法:
+  suntune analyze                 自动分析 CPU/GPU/热区/内核
+  suntune status                  同 analyze
+  suntune report [--json]         输出报告（WebUI 用 JSON）
+  suntune profile <name>          应用 profile: performance|balanced|powersave
+  suntune profile reset           恢复首次保存的原厂设置
+  suntune reset                   同上
+  suntune stress [选项]           CPU 烤机
+      --seconds N                 时长，默认 30
+      --cpu N                     线程数，默认全部核心
+      --cpus 0-5,6-7              指定核心
+      --type int|fp               整数/浮点负载，默认 int
+  suntune cdt status              查看 CDT 状态
+  suntune cdt backup [--force]    备份原厂 CDT
+  suntune cdt uv --yes            写入 Platform Key 7（冷启动降压，需重启）
+  suntune cdt restore --yes       还原原厂 CDT（需重启）
+  suntune cdt selftest            运行 CDT 解析自检
+  suntune monitor [秒] [次数]     采样频率/温度
+  suntune version                 版本
+
+注意:
+  1. CPU 电压由 SCMI 固件管理，用户态没有 mV 节点；CPU 降压走 CDT Key 7。
+  2. GPU 频率只能落在内核 pwrlevel 表内；GPU 降压/超频需改 DTS 并重编 DTB。
+  3. 写入 CDT 前必须先备份，并确保有原厂固件/fastboot 救砖路径。
+EOF
+}
+
+case "${1:-analyze}" in
+analyze | status) analyze ;;
+report) shift; cmd_report "$@" ;;
+profile)
+	shift
+	apply_profile "${1:-}"
+	;;
+reset)
+	restore_original
+	;;
+stress) shift; cmd_stress "$@" ;;
+cdt) shift; cmd_cdt "$@" ;;
+monitor) shift; cmd_monitor "$@" ;;
+version)
+	printf 'SunTune %s\n' "$(grep '^version=' "$MODDIR/module.prop" 2>/dev/null | cut -d= -f2)"
+	;;
+help | -h | --help) usage ;;
+*) usage ;;
+esac

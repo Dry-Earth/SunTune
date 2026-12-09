@@ -1,0 +1,66 @@
+name: dts-patch
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "uv（降 RPMh level）或 oc（提高最高频）"
+        type: choice
+        options: [uv, oc]
+        default: uv
+      bins:
+        description: "目标 bin：all 或 0,1"
+        default: "all"
+      steps:
+        description: "uv 降低几个 RPMh 档位"
+        default: "1"
+      mhz:
+        description: "oc 提高多少 MHz"
+        default: "50"
+
+permissions:
+  contents: read
+
+jobs:
+  patch:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout SunTune
+        uses: actions/checkout@v5
+
+      - name: Checkout LineageOS devicetrees
+        uses: actions/checkout@v5
+        with:
+          repository: LineageOS/android_kernel_oneplus_sm8750-devicetrees
+          ref: lineage-24.0
+          path: devicetrees
+          sparse-checkout: |
+            qcom/graphics/gpu
+          sparse-checkout-cone-mode: false
+
+      - name: Generate patch
+        run: |
+          set -euxo pipefail
+          FILE="devicetrees/qcom/graphics/gpu/sun-gpu-pwrlevels.dtsi"
+          test -f "$FILE"
+          if [ "${{ inputs.mode }}" = "oc" ]; then
+            node tools/dts-tune.mjs oc --file "$FILE" --bins "${{ inputs.bins }}" \
+              --mhz "${{ inputs.mhz }}" --out "sun-gpu-pwrlevels.${{ inputs.mode }}.dtsi"
+          else
+            node tools/dts-tune.mjs uv --file "$FILE" --bins "${{ inputs.bins }}" \
+              --steps "${{ inputs.steps }}" --out "sun-gpu-pwrlevels.${{ inputs.mode }}.dtsi"
+          fi
+          git diff --no-index -U3 "$FILE" "sun-gpu-pwrlevels.${{ inputs.mode }}.dtsi" \
+            > "sun-gpu-pwrlevels.${{ inputs.mode }}.patch" || true
+          cat "sun-gpu-pwrlevels.${{ inputs.mode }}.patch"
+          node tools/dts-tune.mjs list --file "sun-gpu-pwrlevels.${{ inputs.mode }}.dtsi" \
+            > "sun-gpu-pwrlevels.${{ inputs.mode }}.list.txt"
+
+      - name: Upload patch
+        uses: actions/upload-artifact@v4
+        with:
+          name: sun-gpu-pwrlevels-${{ inputs.mode }}
+          path: |
+            sun-gpu-pwrlevels.${{ inputs.mode }}.dtsi
+            sun-gpu-pwrlevels.${{ inputs.mode }}.patch
+            sun-gpu-pwrlevels.${{ inputs.mode }}.list.txt

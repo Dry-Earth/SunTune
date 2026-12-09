@@ -1,0 +1,105 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK
+        run: |
+          set -euxo pipefail
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "ndk;27.3.13750724" >/dev/null
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME}}"
+          echo "ANDROID_NDK_HOME=${SDK_ROOT}/ndk/27.3.13750724" >> "$GITHUB_ENV"
+
+      - name: Validate shell and JS
+        run: |
+          set -euxo pipefail
+          sh -n module/bin/suntune
+          sh -n module/customize.sh
+          sh -n module/service.sh
+          sh -n module/action.sh
+          sh -n module/uninstall.sh
+          node --check module/webroot/app.js
+          node --check tools/dts-tune.mjs
+
+      - name: Test DTS helper against LineageOS devicetree
+        run: |
+          set -euxo pipefail
+          curl -fsSL --retry 3 -o /tmp/sun-gpu-pwrlevels.dtsi \
+            https://raw.githubusercontent.com/LineageOS/android_kernel_oneplus_sm8750-devicetrees/lineage-24.0/qcom/graphics/gpu/sun-gpu-pwrlevels.dtsi
+          node tools/dts-tune.mjs list --file /tmp/sun-gpu-pwrlevels.dtsi >/tmp/dts-list.txt
+          grep -q 'RPMH_REGULATOR_LEVEL_TURBO_L4' /tmp/dts-list.txt
+          node tools/dts-tune.mjs uv --file /tmp/sun-gpu-pwrlevels.dtsi --bins all --steps 1 --out /tmp/uv.dtsi
+          node tools/dts-tune.mjs oc --file /tmp/sun-gpu-pwrlevels.dtsi --bins all --mhz 50 --out /tmp/oc.dtsi
+          grep -q 'RPMH_REGULATOR_LEVEL_NOM_L0' /tmp/uv.dtsi
+          grep -q '950000000' /tmp/oc.dtsi
+          echo "dts-tune smoke test OK"
+
+      - name: Build arm64 binaries
+        run: |
+          set -euxo pipefail
+          CC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
+          mkdir -p dist/module/bin dist/module/webroot
+          cp module/module.prop module/customize.sh module/service.sh module/action.sh module/uninstall.sh dist/module/
+          cp module/bin/suntune dist/module/bin/
+          cp -r module/webroot/. dist/module/webroot/
+
+          "$CC" --target=aarch64-linux-android30 -std=gnu11 -O3 -Wall -Wextra \
+            -fPIE -pie -Wl,-z,max-page-size=16384 \
+            -o dist/module/bin/cdt_tool \
+            native/cdt/cdt_tool.c native/cdt/cdt_fdt.c
+
+          "$CC" --target=aarch64-linux-android30 -std=gnu11 -O3 -Wall -Wextra \
+            -pthread -fPIE -pie -Wl,-z,max-page-size=16384 \
+            -o dist/module/bin/suntune-stress \
+            native/stress/stress.c
+
+          chmod 0755 dist/module/bin/*
+          file dist/module/bin/*
+          readelf -h dist/module/bin/cdt_tool | grep -q 'AArch64'
+          readelf -h dist/module/bin/suntune-stress | grep -q 'AArch64'
+
+      - name: Package module zip
+        run: |
+          set -euxo pipefail
+          VERSION="$(grep '^version=' module/module.prop | cut -d= -f2)"
+          ( cd dist/module && zip -r9 "../SunTune-${VERSION}.zip" . )
+          unzip -l "dist/SunTune-${VERSION}.zip"
+          sha256sum "dist/SunTune-${VERSION}.zip" > "dist/SunTune-${VERSION}.zip.sha256"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SunTune-module
+          path: |
+            dist/SunTune-*.zip
+            dist/SunTune-*.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/SunTune-*.zip
+            dist/SunTune-*.sha256
+          generate_release_notes: true

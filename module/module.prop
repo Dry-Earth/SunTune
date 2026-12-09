@@ -1,0 +1,7 @@
+id=suntune
+name=SunTune
+version=0.1.0
+versionCode=1
+author=Dry-Earth
+description=SM8750 / Ace 5 Pro CPU-GPU 自动分析、频率调校与 CDT 冷启动降压（LineageOS 24）
+updateJson=

@@ -1,0 +1,13 @@
+SunTune
+Copyright 2026 Dry-Earth
+
+This product includes software developed by the SunTuner project:
+  https://github.com/washyda/SunTuner
+  native/cdt/cdt_tool.c
+  native/cdt/cdt_fdt.c
+  native/cdt/cdt_fdt.h
+Copyright (c) SunTuner contributors
+Licensed under the Apache License, Version 2.0.
+
+The LineageOS kernel and devicetree sources referenced by tools/dts-tune.mjs
+are licensed separately by their respective copyright holders.
