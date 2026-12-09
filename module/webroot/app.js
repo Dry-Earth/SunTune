@@ -2,12 +2,39 @@
 "use strict";
 
 const KSU = window.ksu || null;
-const BIN = "/data/adb/modules/suntune/bin/suntune";
+const BIN_CANDIDATES = [
+  "/data/adb/modules/suntune/bin/suntune",
+  "/data/adb/modules_update/suntune/bin/suntune",
+  "/data/adb/suntune/bin/suntune",
+];
+let BIN = BIN_CANDIDATES[0];
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 
 function say(text) {
   logEl.textContent = text;
+}
+
+async function execRaw(cmd) {
+  const r = KSU.exec(cmd);
+  return r && typeof r.then === "function" ? await r : r;
+}
+
+async function detectBin() {
+  if (!KSU) return false;
+  for (const p of BIN_CANDIDATES) {
+    try {
+      const r = await execRaw(`[ -x ${p} ] && echo ${p}`);
+      const out = String((r && (r.stdout || r)) || "").trim();
+      if (out) {
+        BIN = p;
+        return true;
+      }
+    } catch (e) {
+      /* try next candidate */
+    }
+  }
+  return false;
 }
 
 function resolveCmd(cmd) {
@@ -18,8 +45,8 @@ async function exec(cmd) {
   if (!KSU || typeof KSU.exec !== "function") {
     throw new Error("未检测到 KernelSU/APatch WebUI 接口。请在模块管理器中打开，或使用命令行 suntune。");
   }
-  const r = KSU.exec(resolveCmd(cmd));
-  return r && typeof r.then === "function" ? await r : r;
+  const r = await execRaw(resolveCmd(cmd));
+  return r;
 }
 
 function resultText(r) {
@@ -63,11 +90,14 @@ function esc(s) {
   }[c]));
 }
 
-function renderDevice(d, k) {
+function renderDevice(d, k, s) {
   $("device").textContent = (d.model || "-") + " / " + (d.device || "-") + (d.slot ? "  " + d.slot : "");
   $("soc").textContent = d.soc || "-";
   $("rom").textContent = d.rom || "-";
   $("kernel").textContent = (k.release || "-") + "  page " + (k.page_size || "?");
+  const battery = s.battery === null || s.battery === undefined ? "?" : s.battery + "%";
+  const baseline = s.baseline ? "基线已保存" : "基线未保存";
+  $("system").textContent = `电量 ${battery} · SELinux ${s.selinux || "?"} · ${baseline}`;
 }
 
 function renderCpu(list) {
@@ -128,6 +158,7 @@ function renderThermal(list) {
 
 async function refresh() {
   say("读取中…");
+  if (KSU) await detectBin();
   const r = await run("suntune report --json", "读取报告");
   if (!r) return;
   const text = (r.stdout || "").trim();
@@ -137,7 +168,7 @@ async function refresh() {
   }
   try {
     const data = JSON.parse(text);
-    renderDevice(data.device || {}, data.kernel || {});
+    renderDevice(data.device || {}, data.kernel || {}, data.system || {});
     renderCpu(data.cpu);
     renderGpu(data.gpu);
     renderThermal(data.thermal);
@@ -151,6 +182,9 @@ document.addEventListener("click", async (ev) => {
   const btn = ev.target.closest("button[data-cmd]");
   if (!btn) return;
   const cmd = btn.getAttribute("data-cmd");
+  if (cmd.includes("profile performance")) {
+    if (!confirm("performance 会锁最高频并提高发热，仅建议短时测试。继续？")) return;
+  }
   if (cmd.includes("cdt uv")) {
     if (!confirm("写入 CDT Platform Key 7 有风险，确认已备份并具备救砖条件？")) return;
   }

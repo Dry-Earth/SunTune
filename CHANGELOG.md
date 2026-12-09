@@ -1,10 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
-- 新增 `lineage-vendor-boot` 工作流：从官方 LineageOS hummer 构建下载 `vendor_boot.img`，校验 SHA-256，原地修改 13 个 DTB 的 GPU pwrlevel，输出可直接 `fastboot flash vendor_boot` 的 UV/OC 镜像；默认发布 `vb-<日期>-<mode>-<run>` pre-release。
-- 新增 `tools/patch-vendor-boot.mjs`：解析 vendor_boot v4 头与 FDT，支持 uv/oc、按 bin 选择、变更记录；只改属性值，镜像大小/布局不变。
-- README 补充 boot.img / dtbo.img / vendor_boot.img 的区别与刷入/回滚流程。
+- 安全：CDT 写入前检查设备/SoC/电量/SELinux/备份 SHA/分区状态（`CDT_DISK`），不满足条件拒绝写入（`--force` 可覆盖设备/电量/SHA 检查，但仍拒绝损坏/legacy 状态）；未知状态同样拒绝。
+- 安全：运行时基线保存内核/设备/SoC/policy 数量；OTA/换内核后恢复会拒绝，需 `--force`；新增 `reset --forget` / `profile reset --forget`。
+- 新增 `suntune cdt plan`（只读预检）、`cdt export`（导出备份到 `/sdcard/Download`）、`cdt restore --from-file`。
+- 新增 `stress --max-temp C` 与低电量保护；烤机超过温度上限自动停止。
+- `analyze` 增加电量、SELinux、基线状态、GPU 温度 °C 显示；`report --json` 增加 `system` 与备份 SHA/大小。
+- WebUI 动态探测模块路径，增加状态行、performance 二次确认；卸载时清理固定入口但保留 CDT 备份。
+- 安装时检查 arm64 与 hummer/SM8750；`module.prop` 增加 `updateJson`，支持管理器更新。
+- `lineage-vendor-boot`：新增 `verify` 命令逐字节确认只改 pwrlevel 值；未知 `qcom,level` 跳过；OC 上限改为 1300MHz；工作流改用严格校验并上传 `verify.txt`。
+- 新增 `lineage-vendor-boot` 工作流与 `tools/patch-vendor-boot.mjs`：从官方 LineageOS hummer 构建下载 `vendor_boot.img`，校验 SHA-256，原地修改 13 个 DTB 的 GPU pwrlevel，输出可直接 `fastboot flash vendor_boot` 的 UV/OC 镜像；默认发布 `vb-<日期>-<mode>-<run>` pre-release。
 
 ## 0.1.1
 

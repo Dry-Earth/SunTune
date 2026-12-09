@@ -26,11 +26,15 @@
 | `suntune profile performance` | CPU 锁最高频、GPU 锁 pwrlevel 0 |
 | `suntune profile powersave` | CPU/GPU 降频上限 |
 | `suntune profile balanced` / `reset` | 恢复首次保存的原厂设置 |
-| `suntune stress --seconds 30 --type fp` | 全核浮点烤机 |
+| `suntune reset --forget` | 删除基线文件（重新采样前） |
+| `suntune stress --seconds 30 --type fp --max-temp 95` | 全核浮点烤机，超温自动停 |
+| `suntune cdt plan` | 只读预检 CDT |
 | `suntune cdt status` | 查看 CDT 分区状态 |
 | `suntune cdt backup` | 备份原厂 CDT 到 `/data/adb/suntune/cdt-orig.bin` |
+| `suntune cdt export` | 导出 CDT 备份到 `/sdcard/Download` |
 | `suntune cdt uv --yes` | 写入 Platform Key 7（重启后生效） |
 | `suntune cdt restore --yes` | 还原原厂 CDT（重启后撤销） |
+| `suntune cdt restore --yes --from-file <img>` | 从指定镜像还原 |
 | `suntune monitor` | 采样频率/温度 |
 | Actions → `lineage-vendor-boot` | 下载官方 `vendor_boot.img`，生成可直接刷的 GPU UV/OC 镜像 |
 | `node tools/patch-vendor-boot.mjs` | 本地对官方 `vendor_boot.img` 做原地 pwrlevel 补丁 |
@@ -44,7 +48,7 @@
 
 ## 安装
 
-1. 从 **Actions → build → 最新一次运行** 下载 `SunTune-module` artifact，或从 Release 下载 `SunTune-0.1.1.zip`。
+1. 从 **Actions → build → 最新一次运行** 下载 `SunTune-module` artifact，或从 Release 下载 `SunTune-0.2.0.zip`。
 2. 在 KernelSU / APatch / Magisk 管理器里安装 zip。
 3. 重启（模块本身不会自动改任何设置）。
 4. 命令行：
@@ -77,20 +81,23 @@ CDT 分区里有一张平台键表。写入 **Key 7 = 1** 后，固件在**冷�
 ### 操作顺序
 
 ```bash
-# 1. 看状态（只读）
-su -c '/data/adb/suntune/bin/suntune cdt status'
+# 1. 只读预检
+su -c '/data/adb/suntune/bin/suntune cdt plan'
 
 # 2. 备份（必须）
 su -c '/data/adb/suntune/bin/suntune cdt backup'
 # 记下输出的 SHA-256，并把 /data/adb/suntune/cdt-orig.bin 拷到电脑
 
-# 3. 写入
+# 3. 导出到 Download（方便拷走）
+su -c '/data/adb/suntune/bin/suntune cdt export'
+
+# 4. 写入（会先检查设备/SoC/电量/SELinux/备份 SHA/CDT 状态）
 su -c '/data/adb/suntune/bin/suntune cdt uv --yes'
 
-# 4. 重启
+# 5. 重启
 su -c 'reboot'
 
-# 5. 重启后再看状态
+# 6. 重启后再看状态
 su -c '/data/adb/suntune/bin/suntune cdt status'
 ```
 
@@ -99,7 +106,12 @@ su -c '/data/adb/suntune/bin/suntune cdt status'
 ```bash
 su -c '/data/adb/suntune/bin/suntune cdt restore --yes'
 su -c 'reboot'
+
+# 或从导出的镜像还原
+su -c '/data/adb/suntune/bin/suntune cdt restore --yes --from-file /sdcard/Download/suntune-cdt-xxx.bin'
 ```
+
+如果 `cdt uv` 报“设备/电量/备份 SHA 不匹配”，确认无误后可加 `--force`；但分区状态为 `CDT_DISK=corrupt` / `legacy_v6`（或读不到 `CDT_DISK`）时不会被 `--force` 绕过，先把 CDT 还原干净。
 
 ### 风险
 
@@ -215,6 +227,8 @@ Actions 里的 **dts-patch** 也能直接下载 `.dtsi` / `.patch`。
 
 首次应用任何 profile 前，会把当前值保存到 `/data/adb/suntune/original.env`。`reset` 只恢复运行时设置，不删除 CDT 备份。
 
+恢复前会校验基线里的内核、设备、SoC 和 CPU policy 数量；OTA/换内核后不一致会拒绝，确认可加 `--force`。`reset --forget` 删除基线文件，下次 profile 会重新采样。
+
 ---
 
 ## 构建
@@ -228,7 +242,7 @@ Actions 里的 **dts-patch** 也能直接下载 `.dtsi` / `.patch`。
 - 编译 `cdt_tool`、`suntune-stress`（arm64）
 - 校验 `sh -n`、`node --check`
 - 用真实 `sun-gpu-pwrlevels.dtsi` 跑 DTS 解析/UV/OC smoke test
-- 打包 `SunTune-0.1.1.zip` 并上传 artifact
+- 打包 `SunTune-0.2.0.zip` 并上传 artifact
 - 打 `v*` tag 时自动发布 Release
 
 ### 本地
@@ -246,7 +260,7 @@ $CC --target=aarch64-linux-android30 -std=gnu11 -O3 -Wall -Wextra \
   -o module/bin/suntune-stress native/stress/stress.c
 
 chmod +x module/bin/*
-(cd module && zip -r9 ../SunTune-0.1.1.zip .)
+(cd module && zip -r9 ../SunTune-0.2.0.zip .)
 ```
 
 ---
@@ -260,7 +274,7 @@ chmod +x module/bin/*
 su -c '/data/adb/suntune/bin/suntune cdt selftest'
 ```
 
-- **CDT 写入和 GPU DTS 补丁的稳定性需要在真机上逐项验证**；仓库不会声称“已经在你机器上验证过”。
+- **CDT 写入和 GPU vendor_boot 补丁的稳定性需要在真机上逐项验证**；仓库不会声称“已经在你机器上验证过”。
 
 ---
 
@@ -276,6 +290,7 @@ native/cdt/             cdt_tool 源码（Apache-2.0，来自 SunTuner）
 native/stress/          CPU 烤机源码
 tools/dts-tune.mjs      GPU pwrlevel 分析与 DTS UV/OC 生成器
 tools/patch-vendor-boot.mjs  官方 vendor_boot.img 的 pwrlevel 原地补丁
+update.json             模块管理器更新清单
 .github/workflows/      云端编译 + DTS 补丁 + vendor_boot 镜像
 ```
 

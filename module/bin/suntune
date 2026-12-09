@@ -62,6 +62,53 @@ num_or_null() {
 	fi
 }
 
+battery_capacity() {
+	for p in /sys/class/power_supply/battery/capacity \
+		/sys/class/power_supply/bms/capacity \
+		/sys/class/power_supply/*/capacity; do
+		[ -r "$p" ] || continue
+		v=$(cat "$p" 2>/dev/null || true)
+		if is_num "$v"; then
+			printf '%s' "$v"
+			return 0
+		fi
+	done
+	return 1
+}
+
+selinux_mode() {
+	if command -v getenforce >/dev/null 2>&1; then
+		getenforce 2>/dev/null
+	else
+		v=$(cat /sys/fs/selinux/enforce 2>/dev/null || true)
+		case "$v" in
+		1) printf 'Enforcing' ;;
+		0) printf 'Permissive' ;;
+		*) printf 'unknown' ;;
+		esac
+	fi
+}
+
+fmt_temp() {
+	awk -v v="${1:-}" 'BEGIN {
+		if (v ~ /^-?[0-9]+$/) printf "%.1f", v / 1000;
+		else printf "-";
+	}'
+}
+
+cdt_sha() {
+	[ -f "$1" ] || return 1
+	sha256sum "$1" 2>/dev/null | awk '{print $1}'
+}
+
+count_policies() {
+	n=0
+	for _p in $(cpu_policies); do
+		[ -d "$_p" ] && n=$((n + 1))
+	done
+	printf '%s' "$n"
+}
+
 json_escape() {
 	printf '%s' "${1:-}" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr '\n\r\t' '   '
 }
@@ -187,12 +234,22 @@ gpu_json() {
 cdt_json() {
 	dev=$(cdt_dev 2>/dev/null || true)
 	if [ -n "$dev" ]; then present=true; else present=false; fi
-	if [ -f "$CDT_BACKUP" ]; then backed=true; else backed=false; fi
-	printf '{"device":"%s","present":%s,"backup":"%s","backup_exists":%s}' \
-		"$(json_escape "$dev")" "$present" "$(json_escape "$CDT_BACKUP")" "$backed"
+	if [ -f "$CDT_BACKUP" ]; then
+		backed=true
+		sha=$(cdt_sha "$CDT_BACKUP" || true)
+		size=$(wc -c <"$CDT_BACKUP" 2>/dev/null | tr -d ' ' || echo 0)
+	else
+		backed=false
+		sha=""
+		size=0
+	fi
+	printf '{"device":"%s","present":%s,"backup":"%s","backup_exists":%s,"backup_sha256":"%s","backup_size":%s}' \
+		"$(json_escape "$dev")" "$present" "$(json_escape "$CDT_BACKUP")" "$backed" \
+		"$(json_escape "$sha")" "$(num_or_null "$size")"
 }
 
 json_report() {
+	if [ -f "$ORIG" ]; then baseline=true; else baseline=false; fi
 	printf '{"schema":"suntune/1","timestamp":"%s",' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 	printf '"device":{"model":"%s","device":"%s","soc":"%s","rom":"%s","slot":"%s"},' \
 		"$(json_escape "$(prop ro.product.model)")" \
@@ -200,6 +257,9 @@ json_report() {
 		"$(json_escape "$(prop ro.soc.model)")" \
 		"$(json_escape "$(prop ro.build.display.id)")" \
 		"$(json_escape "$(prop ro.boot.slot_suffix)")"
+	printf '"system":{"battery":%s,"selinux":"%s","baseline":%s},' \
+		"$(num_or_null "$(battery_capacity 2>/dev/null || true)")" \
+		"$(json_escape "$(selinux_mode)")" "$baseline"
 	printf '"kernel":{"release":"%s","page_size":"%s"},"cpu":' \
 		"$(json_escape "$(uname -r)")" "$(json_escape "$(getconf PAGESIZE 2>/dev/null || echo '?')")"
 	cpu_json
@@ -227,6 +287,9 @@ analyze() {
 	printf '设备: %s (%s)  SoC: %s\n' "${model:--}" "${device:--}" "${soc:--}"
 	printf 'ROM : %s\n' "${lineage:-${rom:--}}"
 	printf '内核: %s  页大小: %s  槽位: %s\n' "$kernel" "$page" "${slot:- -}"
+	cap=$(battery_capacity 2>/dev/null || true)
+	if [ -f "$ORIG" ]; then base="已保存"; else base="未保存"; fi
+	printf '电量: %s%%   SELinux: %s   基线: %s\n' "${cap:-?}" "$(selinux_mode)" "$base"
 
 	printf '\nCPU\n'
 	printf '%-10s %-14s %-10s %12s %12s %12s\n' policy cpus governor min max cur
@@ -250,7 +313,7 @@ analyze() {
 		printf 'pwrlevel: min=%s max=%s thermal=%s  调速器: %s\n' \
 			"$(readattr "$g/min_pwrlevel" "-")" "$(readattr "$g/max_pwrlevel" "-")" \
 			"$(readattr "$g/thermal_pwrlevel" "-")" "$(readattr "$g/devfreq/governor" "-")"
-		printf '温度: %s  负载: %s%%\n' "$(readattr "$g/temp" "-")" "$(readattr "$g/gpu_busy_percentage" "-")"
+		printf '温度: %s °C  负载: %s%%\n' "$(fmt_temp "$(readattr "$g/temp" "-")")" "$(readattr "$g/gpu_busy_percentage" "-")"
 	else
 		printf '未找到 /sys/class/kgsl/kgsl-3d0\n'
 	fi
@@ -268,7 +331,7 @@ analyze() {
 	printf '\n说明\n'
 	printf '  CPU 频点由 SCMI perf 域管理，电压由固件决定；用户态没有 per-OPP 电压节点。\n'
 	printf '  CPU 真正的降压路径是 CDT Platform Key 7（固件冷启动 ACD），见 suntune cdt。\n'
-	printf '  GPU 频率只能落在 pwrlevel 表内；GPU 降压/超频需要改 DTS qcom,gpu-pwrlevels 并重编 DTB。\n'
+	printf '  GPU 降压/超频走 tools/patch-vendor-boot.mjs 改官方 vendor_boot，fastboot 刷入。\n'
 	printf '  运行 suntune report --json 可获得 WebUI 使用的结构化数据。\n'
 }
 
@@ -279,6 +342,10 @@ save_original() {
 	{
 		printf 'SAVED_AT="%s"\n' "$(date '+%Y-%m-%d %H:%M:%S')"
 		printf 'SAVED_BOOT="%s"\n' "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo '?')"
+		printf 'SAVED_KERNEL="%s"\n' "$(uname -r)"
+		printf 'SAVED_DEVICE="%s"\n' "$(prop ro.product.device)"
+		printf 'SAVED_SOC="%s"\n' "$(prop ro.soc.model)"
+		printf 'SAVED_POLICY_COUNT="%s"\n' "$(count_policies)"
 		for p in $(cpu_policies); do
 			i=${p##*policy}
 			printf 'CPU%s_GOV="%s"\n' "$i" "$(readattr "$p/scaling_governor" "")"
@@ -300,6 +367,7 @@ save_original() {
 }
 
 restore_original() {
+	force=${1:-0}
 	need_root
 	[ -f "$ORIG" ] || {
 		warn "没有找到原厂基线，先执行 suntune profile performance 或重启后再试。"
@@ -307,6 +375,24 @@ restore_original() {
 	}
 	# shellcheck disable=SC1090
 	. "$ORIG"
+
+	match=1
+	cur_kernel=$(uname -r)
+	cur_device=$(prop ro.product.device)
+	cur_soc=$(prop ro.soc.model)
+	cur_pcount=$(count_policies)
+	[ -z "${SAVED_KERNEL:-}" ] || [ "$SAVED_KERNEL" = "$cur_kernel" ] || match=0
+	[ -z "${SAVED_DEVICE:-}" ] || [ "$SAVED_DEVICE" = "$cur_device" ] || match=0
+	[ -z "${SAVED_SOC:-}" ] || [ "$SAVED_SOC" = "$cur_soc" ] || match=0
+	[ -z "${SAVED_POLICY_COUNT:-}" ] || [ "$SAVED_POLICY_COUNT" = "$cur_pcount" ] || match=0
+	if [ "$match" -ne 1 ] && [ "$force" != 1 ]; then
+		warn "基线来自不同内核/设备，或 CPU policy 数量已变化。"
+		warn "当前: ${cur_device:-?}/${cur_soc:-?} ${cur_kernel} policies=${cur_pcount}"
+		warn "基线: ${SAVED_DEVICE:-?}/${SAVED_SOC:-?} ${SAVED_KERNEL:-?} policies=${SAVED_POLICY_COUNT:-?}"
+		warn "确认仍要恢复请加 --force。"
+		return 1
+	fi
+
 	for p in $(cpu_policies); do
 		i=${p##*policy}
 		eval "min=\${CPU${i}_MIN:-}"
@@ -326,6 +412,7 @@ restore_original() {
 	fi
 	log "restored original settings"
 	info "已恢复原厂基线设置。"
+	return 0
 }
 
 set_gpu_max_pwrlevel() {
@@ -338,6 +425,7 @@ set_gpu_max_pwrlevel() {
 
 apply_profile() {
 	name=${1:-}
+	force=${2:-0}
 	case "$name" in
 	performance) ;;
 	balanced) ;;
@@ -347,8 +435,8 @@ apply_profile() {
 
 	need_root
 	if [ "$name" = "balanced" ] || [ "$name" = "reset" ]; then
-		restore_original
-		[ "$name" = "reset" ] && info "如需清除基线文件，删除 $ORIG"
+		restore_original "$force" || return 1
+		[ "$name" = "reset" ] && info "如需清除基线文件，使用 suntune reset --forget"
 		return 0
 	fi
 
@@ -417,6 +505,8 @@ cmd_stress() {
 	workers=0
 	type=int
 	cpus=""
+	max_temp_c=95
+	force=0
 	while [ $# -gt 0 ]; do
 		case "$1" in
 		--seconds)
@@ -435,6 +525,14 @@ cmd_stress() {
 			cpus=${2:-}
 			shift 2
 			;;
+		--max-temp)
+			max_temp_c=${2:-95}
+			shift 2
+			;;
+		--force)
+			force=1
+			shift
+			;;
 		*)
 			die "stress 未知参数: $1"
 			;;
@@ -442,18 +540,41 @@ cmd_stress() {
 	done
 	is_num "$secs" || die "--seconds 必须是数字"
 	is_num "$workers" || die "--cpu 必须是数字"
+	is_num "$max_temp_c" || die "--max-temp 必须是数字"
+	[ "$max_temp_c" -gt 0 ] || die "--max-temp 必须大于 0"
+	limit=$((max_temp_c * 1000))
+
+	cap=$(battery_capacity 2>/dev/null || true)
+	if is_num "$cap" && [ "$cap" -lt 15 ] && [ "$force" != 1 ]; then
+		die "电量 ${cap}% 过低，先充电（或 --force）"
+	fi
+	if is_num "$cap" && [ "$cap" -lt 30 ]; then
+		warn "电量 ${cap}% 偏低，烤机可能提前关机"
+	fi
 
 	before=$(max_temp)
 	printf '烤机前最高温: %s mC\n' "${before:--}"
 	if [ -x "$STRESS_BIN" ]; then
 		if [ -n "$cpus" ]; then
-			"$STRESS_BIN" --seconds "$secs" --type "$type" --cpus "$cpus"
+			"$STRESS_BIN" --seconds "$secs" --type "$type" --cpus "$cpus" &
 		else
-			"$STRESS_BIN" --seconds "$secs" --type "$type" --cpu "$workers"
+			"$STRESS_BIN" --seconds "$secs" --type "$type" --cpu "$workers" &
 		fi
+		pid=$!
+		while kill -0 "$pid" 2>/dev/null; do
+			t=$(max_temp 2>/dev/null || true)
+			if is_num "$t" && [ "$t" -ge "$limit" ]; then
+				warn "最高温 ${t} mC 超过 $((limit / 1000))°C，停止烤机"
+				kill "$pid" 2>/dev/null || true
+				break
+			fi
+			sleep 1
+		done
+		wait "$pid" 2>/dev/null || true
 	else
 		warn "未找到 suntune-stress，使用 shell 忙循环"
 		n=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)
+		is_num "$n" || n=8
 		is_num "$workers" && [ "$workers" -gt 0 ] || workers=$n
 		pids=""
 		i=0
@@ -466,7 +587,16 @@ cmd_stress() {
 			pids="$pids $!"
 			i=$((i + 1))
 		done
-		sleep "$secs"
+		i=0
+		while [ "$i" -lt "$secs" ]; do
+			t=$(max_temp 2>/dev/null || true)
+			if is_num "$t" && [ "$t" -ge "$limit" ]; then
+				warn "最高温 ${t} mC 超过 $((limit / 1000))°C，停止烤机"
+				break
+			fi
+			sleep 1
+			i=$((i + 1))
+		done
 		# shellcheck disable=SC2086
 		kill $pids 2>/dev/null || true
 		# shellcheck disable=SC2086
@@ -512,15 +642,48 @@ cmd_cdt() {
 	[ $# -gt 0 ] && shift
 	dev=$(cdt_dev) || die "未找到 cdt 分区（/dev/block/by-name/cdt）"
 
+	yes=0
+	force=0
+	from_file=""
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--yes)
+			yes=1
+			shift
+			;;
+		--force)
+			force=1
+			shift
+			;;
+		--from-file)
+			[ $# -ge 2 ] || die "--from-file 需要镜像路径"
+			from_file=$2
+			shift 2
+			;;
+		*)
+			die "cdt 未知参数: $1"
+			;;
+		esac
+	done
+
 	case "$sub" in
-	status)
+	status | plan)
 		info "CDT 分区: $dev"
 		info "备份: $CDT_BACKUP ($([ -f "$CDT_BACKUP" ] && echo 存在 || echo 不存在))"
-		cdt_run status "$dev" "$CDT_BACKUP" 2>&1 || true
+		if [ -f "$CDT_BACKUP" ]; then
+			info "备份 SHA-256: $(cdt_sha "$CDT_BACKUP")"
+		fi
+		out=$(cdt_run status "$dev" "$CDT_BACKUP" 2>&1 || true)
+		printf '%s\n' "$out"
+		case "$out" in
+		*CDT_DISK=*) ;;
+		*) warn "没有解析到 CDT_DISK，请结合上面的原始输出判断。" ;;
+		esac
+		if [ "$sub" = "plan" ]; then
+			info "只读检查完成，没有写入任何分区。"
+		fi
 		;;
 	backup)
-		force=0
-		[ "${1:-}" = "--force" ] && force=1
 		if [ -f "$CDT_BACKUP" ] && [ "$force" -ne 1 ]; then
 			die "备份已存在：$CDT_BACKUP（覆盖请加 --force）"
 		fi
@@ -530,20 +693,83 @@ cmd_cdt() {
 		[ -s "$tmp" ] || die "备份文件为空"
 		mv "$tmp" "$CDT_BACKUP"
 		chmod 600 "$CDT_BACKUP" 2>/dev/null || true
-		sha=$(sha256sum "$CDT_BACKUP" 2>/dev/null | awk '{print $1}')
+		sha=$(cdt_sha "$CDT_BACKUP" || true)
+		printf '%s\n' "$sha" >"$CDT_BACKUP.sha256"
+		chmod 600 "$CDT_BACKUP.sha256" 2>/dev/null || true
 		info "已备份到 $CDT_BACKUP"
+		info "SHA-256: ${sha:--}"
+		info "请把 $CDT_BACKUP 和 $CDT_BACKUP.sha256 复制到电脑保存。"
+		;;
+	export)
+		[ -f "$CDT_BACKUP" ] || die "没有备份可导出，先运行 suntune cdt backup"
+		dest="/sdcard/Download/suntune-cdt-$(date '+%Y%m%d-%H%M%S').bin"
+		if ! cp "$CDT_BACKUP" "$dest" 2>/dev/null; then
+			dest="/data/local/tmp/suntune-cdt-$(date '+%Y%m%d-%H%M%S').bin"
+			cp "$CDT_BACKUP" "$dest" 2>/dev/null || die "导出失败"
+		fi
+		sha=$(cdt_sha "$dest" || true)
+		info "已导出: $dest"
 		info "SHA-256: ${sha:--}"
 		;;
 	uv | enable)
-		[ "${1:-}" = "--yes" ] || die "写入 CDT 有风险。确认已备份后加 --yes。"
+		[ "$yes" = 1 ] || die "写入 CDT 有风险。确认已备份后加 --yes。"
 		[ -f "$CDT_BACKUP" ] || die "没有原厂备份，先运行 suntune cdt backup"
+		[ -s "$CDT_BACKUP" ] || die "备份文件为空，重新备份"
+		sha=$(cdt_sha "$CDT_BACKUP" || true)
+		recorded=$(cat "$CDT_BACKUP.sha256" 2>/dev/null || true)
+		if [ -n "$recorded" ] && [ "$sha" != "$recorded" ] && [ "$force" != 1 ]; then
+			die "备份 SHA-256 与记录不一致，拒绝写入（确认无误请加 --force）"
+		fi
+		[ -n "$recorded" ] || printf '%s\n' "$sha" >"$CDT_BACKUP.sha256"
+
+		dev_name=$(prop ro.product.device)
+		[ -n "$dev_name" ] || dev_name=$(prop ro.product.vendor.device)
+		soc=$(prop ro.soc.model)
+		cap=$(battery_capacity 2>/dev/null || true)
+		selinux=$(selinux_mode)
+
+		case "${dev_name:-}" in
+		hummer | OP60EBL1 | PKR110) ;;
+		*) [ "$force" = 1 ] || die "当前设备是 ${dev_name:-未知}，不是 hummer；确认请加 --force" ;;
+		esac
+		case "${soc:-}" in
+		SM8750 | sm8750 | SM8750-AB) ;;
+		*) [ "$force" = 1 ] || die "当前 SoC 是 ${soc:-未知}，不是 SM8750；确认请加 --force" ;;
+		esac
+		if is_num "$cap" && [ "$cap" -lt 30 ] && [ "$force" != 1 ]; then
+			die "电量 ${cap}% 低于 30%，先充电（确认请加 --force）"
+		fi
+		[ "$selinux" = "Enforcing" ] && warn "SELinux=Enforcing，块设备写入可能被拒绝；不要自动关闭 SELinux。"
+
+		pre=$(cdt_run status "$dev" "$CDT_BACKUP" 2>&1 || true)
+		case "$pre" in
+		*CDT_DISK=corrupt* | *CDT_DISK=legacy_v6* | *CDT_LAYOUT_CHECK=restore_required* | *CDT_ERR=legacy_v6_restore_required*)
+			printf '%s\n' "$pre"
+			die "CDT 状态不允许写入；先处理备份/还原问题。"
+			;;
+		*CDT_DISK=*)
+			;;
+		*)
+			printf '%s\n' "$pre"
+			die "CDT 状态未知（没有 CDT_DISK 输出），拒绝写入。"
+			;;
+		esac
+
+		info "CDT 预检:"
+		info "  设备: ${dev_name:-?}  SoC: ${soc:-?}  电量: ${cap:-?}%  SELinux: ${selinux:-?}"
+		info "  备份: $CDT_BACKUP  SHA-256: ${sha:--}"
+		info "  分区: $dev"
 		info "正在写入 Platform Key 7 ..."
 		out=$(cdt_run enable "$dev" "$CDT_BACKUP" 2>&1)
 		rc=$?
 		printf '%s\n' "$out"
 		case "$out" in
+		*CDT_ACTION=already_enabled*)
+			info "Platform Key 7 已是启用状态，无需重启。"
+			;;
 		*CDT_RESULT=verified*)
 			info "写入并校验成功。重启后固件会在冷启动执行 SLT/ACD。"
+			info "请重启使改动生效（必须是完整重启，不是热重启）。"
 			;;
 		*)
 			warn "写入结果未确认（退出码 $rc），不要重启前反复尝试。"
@@ -551,13 +777,37 @@ cmd_cdt() {
 		esac
 		;;
 	restore)
-		[ "${1:-}" = "--yes" ] || die "还原 CDT 会改分区。确认后加 --yes。"
-		[ -f "$CDT_BACKUP" ] || die "没有备份，无法还原"
-		out=$(cdt_run restore "$dev" "$CDT_BACKUP" 2>&1)
+		[ "$yes" = 1 ] || die "还原 CDT 会改分区。确认后加 --yes。"
+		if [ -n "$from_file" ]; then
+			[ -f "$from_file" ] || die "找不到指定镜像: $from_file"
+			info "从文件还原: $from_file"
+			out=$(cdt_run restore "$dev" "$CDT_BACKUP" --from-file "$from_file" 2>&1)
+		else
+			[ -f "$CDT_BACKUP" ] || die "没有备份，无法还原"
+			sha=$(cdt_sha "$CDT_BACKUP" || true)
+			recorded=$(cat "$CDT_BACKUP.sha256" 2>/dev/null || true)
+			if [ -n "$recorded" ] && [ "$sha" != "$recorded" ] && [ "$force" != 1 ]; then
+				die "备份 SHA-256 与记录不一致，拒绝还原（确认无误请加 --force）"
+			fi
+			out=$(cdt_run restore "$dev" "$CDT_BACKUP" 2>&1)
+		fi
 		rc=$?
 		printf '%s\n' "$out"
+		if [ "$rc" -eq 0 ] && [ -f "$CDT_BACKUP" ]; then
+			sha=$(cdt_sha "$CDT_BACKUP" || true)
+			[ -n "$sha" ] && printf '%s\n' "$sha" >"$CDT_BACKUP.sha256"
+		fi
 		case "$out" in
-		*CDT_RESULT=verified*) info "已从备份还原。重启后恢复原厂电压。" ;;
+		*CDT_ACTION=already_restored*)
+			info "CDT 已与目标镜像一致，无需改动。"
+			;;
+		*CDT_RESULT=verified*)
+			if [ -n "$from_file" ]; then
+				info "已从 $from_file 还原。重启后使用该镜像的电压设置。"
+			else
+				info "已从备份还原。重启后恢复原厂电压。"
+			fi
+			;;
 		*) warn "还原结果未确认（退出码 $rc）" ;;
 		esac
 		;;
@@ -565,7 +815,7 @@ cmd_cdt() {
 		cdt_run selftest
 		;;
 	*)
-		die "用法: suntune cdt status|backup|uv|restore|selftest"
+		die "用法: suntune cdt status|plan|backup|export|uv|restore|selftest"
 		;;
 	esac
 }
@@ -616,16 +866,24 @@ SunTune - SM8750 CPU/GPU 分析与调校
   suntune report [--json]         输出报告（WebUI 用 JSON）
   suntune profile <name>          应用 profile: performance|balanced|powersave
   suntune profile reset           恢复首次保存的原厂设置
-  suntune reset                   同上
+      --force                     内核/设备/基线不一致时强制恢复
+      --forget                    删除基线文件（配合 reset 可重新采样）
+  suntune reset [--force]         恢复基线
+  suntune reset --forget          删除基线文件
   suntune stress [选项]           CPU 烤机
       --seconds N                 时长，默认 30
       --cpu N                     线程数，默认全部核心
       --cpus 0-5,6-7              指定核心
       --type int|fp               整数/浮点负载，默认 int
-  suntune cdt status              查看 CDT 状态
+      --max-temp C                超过该温度自动停止，默认 95
+      --force                     电量过低时仍继续
+  suntune cdt status              查看 CDT 状态（只读）
+  suntune cdt plan                只读预检
   suntune cdt backup [--force]    备份原厂 CDT
-  suntune cdt uv --yes            写入 Platform Key 7（冷启动降压，需重启）
-  suntune cdt restore --yes       还原原厂 CDT（需重启）
+  suntune cdt export              导出备份到 /sdcard/Download
+  suntune cdt uv --yes [--force]  写入 Platform Key 7（冷启动降压，需重启）
+  suntune cdt restore --yes [--force] [--from-file <img>]
+                                  还原原厂 CDT（需重启）
   suntune cdt selftest            运行 CDT 解析自检
   suntune monitor [秒] [次数]     采样频率/温度
   suntune version                 版本
@@ -642,10 +900,46 @@ analyze | status) analyze ;;
 report) shift; cmd_report "$@" ;;
 profile)
 	shift
-	apply_profile "${1:-}"
+	name=${1:-}
+	[ $# -gt 0 ] && shift
+	force=0
+	forget=0
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--force) force=1 ;;
+		--forget) forget=1 ;;
+		*) die "profile 未知参数: $1" ;;
+		esac
+		shift
+	done
+	if [ "$forget" = 1 ] && [ "$name" != "reset" ]; then
+		die "--forget 只支持 profile reset（避免把已修改的状态存成新基线）"
+	fi
+	if [ "$forget" = 1 ]; then
+		rm -f "$ORIG"
+		info "已删除基线文件: $ORIG"
+		[ "$name" = "reset" ] && exit 0
+	fi
+	apply_profile "$name" "$force"
 	;;
 reset)
-	restore_original
+	shift
+	force=0
+	forget=0
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--force) force=1 ;;
+		--forget) forget=1 ;;
+		*) die "reset 未知参数: $1" ;;
+		esac
+		shift
+	done
+	if [ "$forget" = 1 ]; then
+		rm -f "$ORIG"
+		info "已删除基线文件: $ORIG"
+	else
+		restore_original "$force"
+	fi
 	;;
 stress) shift; cmd_stress "$@" ;;
 cdt) shift; cmd_cdt "$@" ;;

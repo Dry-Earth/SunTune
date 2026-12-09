@@ -39,6 +39,8 @@ const RPMH_LEVELS = [
   ["SUPER_TURBO_NO_CPR", 480],
 ];
 
+const MAX_OC_HZ = 1_300_000_000;
+
 function align4(n) {
   return (n + 3) & ~3;
 }
@@ -56,12 +58,15 @@ function usage() {
   node tools/patch-vendor-boot.mjs inspect --in vendor_boot.img [--verbose]
   node tools/patch-vendor-boot.mjs patch --in vendor_boot.img --out vendor_boot-patched.img
         [--mode uv|oc] [--bins all|0,1] [--steps 1] [--mhz 50]
+  node tools/patch-vendor-boot.mjs verify --in vendor_boot.img --out vendor_boot-patched.img
 
 说明:
   inspect  打印 vendor_boot 头、DTB 数量、每个 speed-bin 的 pwrlevel 表。
   patch    uv  : 把选中 bin 的 qcom,level 降低 N 个 RPMh 档位（ACD 不变）。
            oc  : 把选中 bin 的最高档 qcom,gpu-freq 提高 N MHz（level/ACD 不变）。
            只改属性值，不改变镜像大小/布局，输出可直接 fastboot flash vendor_boot。
+  verify   逐字节检查补丁图，确认只改了 pwrlevel 的 qcom,level / qcom,gpu-freq
+           值，头、ramdisk、bootconfig 和其他 DTB 字节都没有变化。
 `);
 }
 
@@ -265,6 +270,10 @@ function patch(opts) {
       if (!fp || !lp) continue;
       if (mode === "uv") {
         const cur = readInt(buf, lp).value;
+        if (!RPMH_LEVELS.some(([, v]) => v === cur)) {
+          console.error(`跳过 DTB ${fdt.index} bin ${n.bin} reg ${n.reg}: 未知 qcom,level=${cur}`);
+          continue;
+        }
         const below = RPMH_LEVELS.filter(([, v]) => v < cur && v >= 48);
         const target = below[below.length - steps];
         if (!target) continue;
@@ -281,8 +290,15 @@ function patch(opts) {
         touched++;
       } else if (n.reg === 0) {
         const cur = readInt(buf, fp).value;
-        const next = cur + mhz * 1e6;
-        if (next > 1_500_000_000) continue;
+        let next = cur + mhz * 1e6;
+        if (next > MAX_OC_HZ) {
+          next = MAX_OC_HZ;
+          if (next <= cur) {
+            console.error(`跳过 DTB ${fdt.index} bin ${n.bin}: 当前 ${(cur / 1e6).toFixed(0)}MHz 已达 OC 上限`);
+            continue;
+          }
+          console.error(`DTB ${fdt.index} bin ${n.bin}: 请求超过上限，截断到 ${(MAX_OC_HZ / 1e6).toFixed(0)}MHz`);
+        }
         writeInt(buf, fp, next);
         changes.push({
           dtb: fdt.index,
@@ -318,6 +334,59 @@ function patch(opts) {
   console.error(`变更记录: ${opts.out}.changes.txt`);
 }
 
+function verify(opts) {
+  if (!opts.out) throw new Error("verify 需要 --out");
+  const a = fs.readFileSync(opts.in);
+  const b = fs.readFileSync(opts.out);
+  if (a.length !== b.length) throw new Error(`大小不同: ${a.length} vs ${b.length}`);
+  const va = parseVendorBoot(a);
+  const vb = parseVendorBoot(b);
+  if (va.dtbOffset !== vb.dtbOffset || va.dtbSize !== vb.dtbSize) {
+    throw new Error("vendor_boot 头/DTB 区域发生变化");
+  }
+  const da = listDtbs(a, va);
+  const db = listDtbs(b, vb);
+  if (da.length !== db.length) throw new Error(`DTB 数量不同: ${da.length} vs ${db.length}`);
+
+  // Anything outside the DTB section must be byte-identical.
+  for (let off = 0; off < a.length; off++) {
+    if (a[off] === b[off]) continue;
+    if (off >= va.dtbOffset && off < va.dtbOffset + va.dtbSize) continue;
+    throw new Error(`DTB 区域外字节变化 @ ${off}`);
+  }
+
+  let changed = 0;
+  let allowedRanges = 0;
+  for (let i = 0; i < da.length; i++) {
+    const fa = da[i];
+    const fb = db[i];
+    if (fa.base !== fb.base || fa.total !== fb.total) {
+      throw new Error(`DTB ${i} 位置/大小变化`);
+    }
+    const ranges = [];
+    for (const n of pwrNodes(fa)) {
+      for (const name of ["qcom,level", "qcom,gpu-freq"]) {
+        const p = prop(fa, n.path, name);
+        if (p) ranges.push([p.valueOff, p.valueOff + p.len]);
+      }
+    }
+    for (let off = fa.base; off < fa.base + fa.total; off++) {
+      if (a[off] === b[off]) continue;
+      if (!ranges.some(([s, e]) => off >= s && off < e)) {
+        throw new Error(`DTB ${i} 的非 pwrlevel 字节变化 @ ${off}`);
+      }
+      changed++;
+    }
+    allowedRanges += ranges.length;
+  }
+
+  if (changed === 0) {
+    console.log("verify: 没有差异（镜像完全相同）");
+    return;
+  }
+  console.log(`verify OK: size=${a.length}, dtbs=${da.length}, allowed_ranges=${allowedRanges}, changed_bytes=${changed}`);
+}
+
 try {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help || opts._.length === 0) {
@@ -328,6 +397,7 @@ try {
   const cmd = opts._[0];
   if (cmd === "inspect") inspect(opts);
   else if (cmd === "patch") patch(opts);
+  else if (cmd === "verify") verify(opts);
   else {
     usage();
     process.exit(2);

@@ -35,6 +35,7 @@ jobs:
           sh -n module/uninstall.sh
           node --check module/webroot/app.js
           node --check tools/dts-tune.mjs
+          node --check tools/patch-vendor-boot.mjs
 
       - name: Test DTS helper against LineageOS devicetree
         run: |
