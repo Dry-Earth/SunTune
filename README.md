@@ -141,6 +141,8 @@ Actions → **lineage-vendor-boot** → Run workflow：
 4. 校验镜像大小不变、改动字节全部落在 DTB 区；
 5. 输出 `vendor_boot-<版本>-<日期>-<mode>.img`、`.sha256`、变更记录、`FLASH.txt`。
 
+默认 `publish_release=true`，会创建 `vb-<日期>-<mode>-<run>` 的 pre-release，镜像作为 Release 资产可直接下载（比 Actions artifact 稳）。
+
 ### 刷入
 
 ```bash
@@ -164,7 +166,7 @@ fastboot reboot
 - `uv` 的 `qcom,level` 是 **RPMh ARC 档位**，不是 mV；降 1 档可能是几十 mV。
 - `acd-level` 保持不变，偏保守；仍可能不稳定，必须逐档烤机。
 - `oc` 只改最高档频率，level/ACD 不变，属于同电压超频；GMU/时钟是否接受取决于个体。
-- vendor_boot 补丁与**具体 LineageOS 构建绑定**；OTA 后必须重新生成。
+- vendor_boot 补丁与**具体 LineageOS 构建绑定**；必须选择和当前系统相同的 `build_date`，跨版本刷可能丢 Wi-Fi/相机或不开机。OTA 后必须重新生成。
 - LineageOS `vbmeta` 使用 `--flags 3`（关闭 verity/verification），解锁状态通常可直接启动；如果失败，刷回官方 vendor_boot。
 - 不改 boot/dtbo/CDT；CPU 降压仍走模块里的 `suntune cdt`。
 
