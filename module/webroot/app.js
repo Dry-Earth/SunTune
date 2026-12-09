@@ -2,7 +2,7 @@
 "use strict";
 
 const KSU = window.ksu || null;
-const BIN = "/data/adb/suntune/bin/suntune";
+const BIN = "/data/adb/modules/suntune/bin/suntune";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 
