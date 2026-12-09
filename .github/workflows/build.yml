@@ -18,16 +18,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install NDK
-        run: |
-          set -euxo pipefail
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "ndk;27.3.13750724" >/dev/null
-          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME}}"
-          echo "ANDROID_NDK_HOME=${SDK_ROOT}/ndk/27.3.13750724" >> "$GITHUB_ENV"
+      - name: Set up Android NDK
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27c
+          add-to-path: false
 
       - name: Validate shell and JS
         run: |
@@ -54,6 +50,8 @@ jobs:
           echo "dts-tune smoke test OK"
 
       - name: Build arm64 binaries
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
         run: |
           set -euxo pipefail
           CC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
