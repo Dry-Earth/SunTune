@@ -20,9 +20,13 @@ on:
       mhz:
         description: "oc 提高多少 MHz"
         default: "50"
+      publish_release:
+        description: "发布 Release（可直接下载镜像）"
+        type: boolean
+        default: true
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: lineage-vendor-boot
@@ -148,3 +152,34 @@ jobs:
             FLASH.txt
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish release
+        if: ${{ inputs.publish_release }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: vb-${{ env.BUILD_DATE }}-${{ inputs.mode }}-${{ github.run_number }}
+          name: "vendor_boot ${{ env.BUILD_DATE }} ${{ inputs.mode }}"
+          prerelease: true
+          body: |
+            LineageOS ${{ env.LOS_VERSION }} ${{ env.BUILD_DATE }} (hummer) 的 vendor_boot GPU pwrlevel 补丁。
+
+            - mode: `${{ inputs.mode }}`
+            - bins: `${{ inputs.bins }}`
+            - steps: `${{ inputs.steps }}`
+            - mhz: `${{ inputs.mhz }}`
+
+            刷入前备份当前 vendor_boot，并确认槽位：
+
+            ```
+            adb shell su -c 'dd if=/dev/block/by-name/vendor_boot of=/sdcard/vendor_boot-stock.img'
+            fastboot getvar current-slot
+            fastboot flash vendor_boot_a <image>   # 或 vendor_boot_b
+            ```
+
+            救砖：刷回官方 `vendor_boot.img`。详见 FLASH.txt。
+          files: |
+            vendor_boot-*.img
+            vendor_boot-*.img.sha256
+            vendor_boot-*.img.changes.txt
+            FLASH.txt
+            changes.diff
