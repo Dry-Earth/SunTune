@@ -42,7 +42,7 @@
 
 ## 安装
 
-1. 从 **Actions → build → 最新一次运行** 下载 `SunTune-module` artifact，或从 Release 下载 `SunTune-0.1.0.zip`。
+1. 从 **Actions → build → 最新一次运行** 下载 `SunTune-module` artifact，或从 Release 下载 `SunTune-0.1.1.zip`。
 2. 在 KernelSU / APatch / Magisk 管理器里安装 zip。
 3. 重启（模块本身不会自动改任何设置）。
 4. 命令行：
@@ -186,7 +186,7 @@ node tools/dts-tune.mjs oc --bins all --mhz 50 --out sun-oc.dtsi \
 - 编译 `cdt_tool`、`suntune-stress`（arm64）
 - 校验 `sh -n`、`node --check`
 - 用真实 `sun-gpu-pwrlevels.dtsi` 跑 DTS 解析/UV/OC smoke test
-- 打包 `SunTune-0.1.0.zip` 并上传 artifact
+- 打包 `SunTune-0.1.1.zip` 并上传 artifact
 - 打 `v*` tag 时自动发布 Release
 
 ### 本地
@@ -204,7 +204,7 @@ $CC --target=aarch64-linux-android30 -std=gnu11 -O3 -Wall -Wextra \
   -o module/bin/suntune-stress native/stress/stress.c
 
 chmod +x module/bin/*
-(cd module && zip -r9 ../SunTune-0.1.0.zip .)
+(cd module && zip -r9 ../SunTune-0.1.1.zip .)
 ```
 
 ---

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1
+
+- 模块 zip 打包 `LICENSE` / `NOTICE`，与 Apache-2.0 的二进制分发要求一致。
+- `.sha256` 改为相对文件名，下载到同一目录后可直接 `sha256sum -c`。
+- WebUI 使用模块绝对路径调用 `suntune`，避免 PATH 问题。
+
 ## 0.1.0
 
 - 新增 `suntune` CLI：CPU/GPU/热区/内核自动分析，`report --json`。

@@ -8,7 +8,7 @@ if ! command -v ui_print >/dev/null 2>&1; then
 	ui_print() { echo "$@"; }
 fi
 
-ui_print "- SunTune 0.1.0"
+ui_print "- SunTune 0.1.1"
 ui_print "- 设备: $(getprop ro.product.device 2>/dev/null) / SoC: $(getprop ro.soc.model 2>/dev/null)"
 ui_print "- 内核: $(uname -r)"
 
