@@ -95,27 +95,19 @@ jobs:
       - name: Build SCMI modules
         run: |
           set -euxo pipefail
-          # Build only our leaf directory: a full `make modules` trips over
-          # vendor modules that need include paths from the Android build.
-          dest=kernel/drivers/misc/suntune
-          mkdir -p "$dest"
-          cp native/scmi-probe/scmi_probe.c native/scmi-reader/scmi_reader.c "$dest/"
-          {
-            echo 'obj-m += scmi_probe.o'
-            echo 'obj-m += scmi_reader.o'
-            echo 'ccflags-y += -I$(srctree)/drivers/firmware/arm_scmi'
-          } > "$dest/Makefile"
-          # vmlinux alone does not generate scripts/module.lds; without it the
-          # %.ko pattern rule in Makefile.modfinal is discarded.
+          # Build out-of-tree so the kernel git tree stays clean: a dirty tree
+          # makes setlocalversion append '+' to vermagic and insmod rejects it.
           make -C kernel ARCH=arm64 LLVM=1 modules_prepare
-          make -C kernel ARCH=arm64 LLVM=1 -j"$(nproc)" \
-            M=drivers/misc/suntune modules
-          ls -l "$dest"/*.ko
-          for ko in "$dest"/*.ko; do
+          for mod in scmi-probe scmi-reader; do
+            make -C kernel ARCH=arm64 LLVM=1 -j"$(nproc)" \
+              M="$GITHUB_WORKSPACE/native/$mod" modules
+          done
+          ls -l native/scmi-probe/*.ko native/scmi-reader/*.ko
+          for ko in native/scmi-probe/*.ko native/scmi-reader/*.ko; do
             modinfo "$ko" | sed -n '1,20p'
           done
           mkdir -p dist
-          cp "$dest"/*.ko dist/
+          cp native/scmi-probe/*.ko native/scmi-reader/*.ko dist/
 
       - name: Package
         run: |
