@@ -100,11 +100,11 @@ jobs:
           dest=kernel/drivers/firmware/arm_scmi/suntune
           mkdir -p "$dest"
           cp native/scmi-probe/scmi_probe.c native/scmi-reader/scmi_reader.c "$dest/"
-          cat > "$dest/Makefile" <<'EOF'
-obj-m += scmi_probe.o
-obj-m += scmi_reader.o
-ccflags-y += -I$(srctree)/drivers/firmware/arm_scmi
-EOF
+          {
+            echo 'obj-m += scmi_probe.o'
+            echo 'obj-m += scmi_reader.o'
+            echo 'ccflags-y += -I$(srctree)/drivers/firmware/arm_scmi'
+          } > "$dest/Makefile"
           echo 'obj-m += suntune/' >> kernel/drivers/firmware/arm_scmi/Makefile
           make -C kernel ARCH=arm64 LLVM=1 -j"$(nproc)" modules
           ls -l "$dest"/*.ko
