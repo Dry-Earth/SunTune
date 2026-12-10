@@ -66,40 +66,37 @@ jobs:
       - name: Configure kernel (device config)
         run: |
           set -euxo pipefail
-          cd kernel
-          # Use the exact config pulled from the device (/proc/config.gz).
-          # A reconstructed gki+fragments config differs in struct module
-          # options (e.g. MODULE_SCMVERSION) and the resulting module_layout
-          # CRC then rejects the module at insmod time.
-          cp "$GITHUB_WORKSPACE/native/scmi-probe/hummer.config" .config
-          make ARCH=arm64 LLVM=1 olddefconfig
-          if ! diff -q "$GITHUB_WORKSPACE/native/scmi-probe/hummer.config" .config; then
+          OUT="$GITHUB_WORKSPACE/kbuild"
+          mkdir -p "$OUT"
+          cp "$GITHUB_WORKSPACE/native/scmi-probe/hummer.config" "$OUT/.config"
+          make -C kernel O="$OUT" ARCH=arm64 LLVM=1 olddefconfig
+          if ! diff -q "$GITHUB_WORKSPACE/native/scmi-probe/hummer.config" "$OUT/.config"; then
             echo "olddefconfig changed the config:"
-            diff -u "$GITHUB_WORKSPACE/native/scmi-probe/hummer.config" .config | head -60 || true
+            diff -u "$GITHUB_WORKSPACE/native/scmi-probe/hummer.config" "$OUT/.config" | head -60 || true
           fi
-          grep -E "^CONFIG_(LOCALVERSION|LOCALVERSION_AUTO|MODVERSIONS|MODULE_SIG|MODULE_SIG_PROTECT|CFI_CLANG|ARM64_4K_PAGES|MODULE_SCMVERSION)" .config || true
-          make ARCH=arm64 LLVM=1 kernelrelease
+          grep -E "^CONFIG_(LOCALVERSION|LOCALVERSION_AUTO|MODVERSIONS|MODULE_SIG|MODULE_SIG_PROTECT|CFI_CLANG|ARM64_4K_PAGES|MODULE_SCMVERSION)" "$OUT/.config" || true
+          make -C kernel O="$OUT" ARCH=arm64 LLVM=1 kernelrelease
+          git -C kernel status --porcelain | head -5 || true
 
       - name: Build vmlinux and symbol versions
         run: |
           set -euxo pipefail
-          cd kernel
-          make ARCH=arm64 LLVM=1 -j"$(nproc)" vmlinux
+          OUT="$GITHUB_WORKSPACE/kbuild"
+          make -C kernel O="$OUT" ARCH=arm64 LLVM=1 -j"$(nproc)" vmlinux
           # 6.6 writes vmlinux.symvers; external modules look for Module.symvers
-          cp -f vmlinux.symvers Module.symvers
-          test -s Module.symvers
-          wc -l Module.symvers
-          head -2 Module.symvers
-          grep -m3 -E "scmi_driver_register|module_layout|devm_kzalloc" Module.symvers || true
+          cp -f "$OUT/vmlinux.symvers" "$OUT/Module.symvers"
+          test -s "$OUT/Module.symvers"
+          wc -l "$OUT/Module.symvers"
+          head -2 "$OUT/Module.symvers"
+          grep -m3 -E "scmi_driver_register|module_layout|devm_kzalloc" "$OUT/Module.symvers" || true
 
       - name: Build SCMI modules
         run: |
           set -euxo pipefail
-          # Build out-of-tree so the kernel git tree stays clean: a dirty tree
-          # makes setlocalversion append '+' to vermagic and insmod rejects it.
-          make -C kernel ARCH=arm64 LLVM=1 modules_prepare
+          OUT="$GITHUB_WORKSPACE/kbuild"
+          make -C kernel O="$OUT" ARCH=arm64 LLVM=1 modules_prepare
           for mod in scmi-probe scmi-reader; do
-            make -C kernel ARCH=arm64 LLVM=1 -j"$(nproc)" \
+            make -C kernel O="$OUT" ARCH=arm64 LLVM=1 -j"$(nproc)" \
               M="$GITHUB_WORKSPACE/native/$mod" modules
           done
           ls -l native/scmi-probe/*.ko native/scmi-reader/*.ko
@@ -112,9 +109,10 @@ jobs:
       - name: Package
         run: |
           set -euxo pipefail
+          OUT="$GITHUB_WORKSPACE/kbuild"
           mkdir -p dist
-          cp kernel/.config dist/kernel.config
-          cp kernel/Module.symvers dist/Module.symvers.txt
+          cp "$OUT/.config" dist/kernel.config
+          cp "$OUT/Module.symvers" dist/Module.symvers.txt
           ( cd dist && sha256sum *.ko > modules.sha256 )
           cat dist/modules.sha256
 
