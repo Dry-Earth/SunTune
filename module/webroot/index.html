@@ -13,7 +13,6 @@
     <p class="sub">SM8750 · CPU/GPU 分析与调校</p>
     <p class="sub" id="status">读取中…</p>
   </div>
-  <button id="refresh" class="ghost">刷新</button>
 </header>
 
 <main>
@@ -39,18 +38,6 @@
   <section class="card">
     <h2>热区</h2>
     <div id="thermal" class="table-wrap"><p class="muted">读取中…</p></div>
-  </section>
-
-  <section class="card">
-    <h2>调控</h2>
-    <div class="actions">
-      <button data-cmd="suntune profile performance">性能</button>
-      <button data-cmd="suntune profile balanced">均衡</button>
-      <button data-cmd="suntune profile powersave">省电</button>
-      <button data-cmd="suntune reset" class="ghost">恢复原厂</button>
-      <button data-cmd="suntune stress --seconds 30 --type fp" class="warn">30s 浮点烤机</button>
-    </div>
-    <p class="muted">频率上限/调速器可写；电压由 SCMI/RPMh 固件管理，这里不会写 mV。</p>
   </section>
 
   <section class="card">

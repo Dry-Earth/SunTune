@@ -417,18 +417,6 @@ document.addEventListener("click", async (ev) => {
   }
 });
 
-const refreshBtn = $("refresh");
-refreshBtn.addEventListener("click", async () => {
-  const started = Date.now();
-  markBusy(refreshBtn, "刷新中…");
-  setStatus("读取中…");
-  try {
-    await refresh();
-  } finally {
-    await finishBusy(started, refreshBtn);
-  }
-});
-
 // Do not block the first paint: detectBin()/report --json call KSU.exec
 // synchronously, which can delay DOMContentLoaded by several seconds.
 requestAnimationFrame(() => setTimeout(refresh, 0));

@@ -62,6 +62,13 @@ num_or_null() {
 	fi
 }
 
+leading_num() {
+	printf '%s\n' "${1:-}" | awk '
+		match($0, /^[0-9]+/) { print substr($0, 1, RLENGTH); found=1; exit }
+		END { if (!found) exit 1 }
+	'
+}
+
 battery_capacity() {
 	for p in /sys/class/power_supply/battery/capacity \
 		/sys/class/power_supply/bms/capacity \
@@ -218,7 +225,7 @@ gpu_json() {
 	maxp=$(readattr "$g/max_pwrlevel" "")
 	thermalp=$(readattr "$g/thermal_pwrlevel" "")
 	temp=$(readattr "$g/temp" "")
-	busy=$(readattr "$g/gpu_busy_percentage" "")
+	busy=$(leading_num "$(readattr "$g/gpu_busy_percentage" "")" 2>/dev/null || true)
 	dfcur=$(readattr "$g/devfreq/cur_freq" "")
 	dfmin=$(readattr "$g/devfreq/min_freq" "")
 	dfmax=$(readattr "$g/devfreq/max_freq" "")
@@ -338,7 +345,7 @@ analyze() {
 		printf 'pwrlevel: min=%s max=%s thermal=%s  调速器: %s\n' \
 			"$(readattr "$g/min_pwrlevel" "-")" "$(readattr "$g/max_pwrlevel" "-")" \
 			"$(readattr "$g/thermal_pwrlevel" "-")" "$(readattr "$g/devfreq/governor" "-")"
-		printf '温度: %s °C  负载: %s%%\n' "$(fmt_temp "$(readattr "$g/temp" "-")")" "$(readattr "$g/gpu_busy_percentage" "-")"
+		printf '温度: %s °C  负载: %s%%\n' "$(fmt_temp "$(readattr "$g/temp" "-")")" "$(leading_num "$(readattr "$g/gpu_busy_percentage" "")" 2>/dev/null || printf -- '-')"
 	else
 		printf '未找到 /sys/class/kgsl/kgsl-3d0\n'
 	fi
@@ -869,7 +876,8 @@ cmd_monitor() {
 		if [ -n "$g" ]; then
 			gpu=$(readattr "$g/gpuclk" "-")
 			gt=$(readattr "$g/temp" "-")
-			gb=$(readattr "$g/gpu_busy_percentage" "-")
+			gb=$(leading_num "$(readattr "$g/gpu_busy_percentage" "")" 2>/dev/null || true)
+			[ -n "$gb" ] || gb="-"
 		else
 			gpu="-"; gt="-"; gb="-"
 		fi
