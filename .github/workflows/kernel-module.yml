@@ -38,6 +38,12 @@ jobs:
           git fetch --depth 1 origin "${{ inputs.kernel_ref }}"
           git checkout --detach FETCH_HEAD
           git log -1 --format='%H %s'
+          # drivers/base/* are symlinks into ../sm8750-modules, which sits next
+          # to the kernel tree in a LineageOS checkout.
+          cd ..
+          git clone --depth 1 --branch lineage-24.0 \
+            https://github.com/LineageOS/android_kernel_oneplus_sm8750-modules sm8750-modules
+          test -f sm8750-modules/oplus/kernel/touchpanel/kernelFwUpdate/Kconfig
 
       - name: Fetch AOSP clang prebuilt
         run: |
