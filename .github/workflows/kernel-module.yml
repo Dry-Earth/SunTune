@@ -91,24 +91,33 @@ jobs:
           head -2 Module.symvers
           grep -m3 -E "scmi_driver_register|module_layout|devm_kzalloc" Module.symvers || true
 
-      - name: Build SCMI modules
+      - name: Build SCMI modules in-tree
         run: |
           set -euxo pipefail
-          for mod in scmi-probe scmi-reader; do
-            make -C kernel ARCH=arm64 LLVM=1 \
-              M="$GITHUB_WORKSPACE/native/$mod" modules
-          done
-          ls -l native/scmi-probe/*.ko native/scmi-reader/*.ko
-          for ko in native/scmi-probe/*.ko native/scmi-reader/*.ko; do
+          # The vendor Makefile.modfinal does not link external (M=) modules
+          # reliably, so build them the way the device build does: as in-tree
+          # modules under drivers/firmware/arm_scmi.
+          dest=kernel/drivers/firmware/arm_scmi/suntune
+          mkdir -p "$dest"
+          cp native/scmi-probe/scmi_probe.c native/scmi-reader/scmi_reader.c "$dest/"
+          cat > "$dest/Makefile" <<'EOF'
+obj-m += scmi_probe.o
+obj-m += scmi_reader.o
+ccflags-y += -I$(srctree)/drivers/firmware/arm_scmi
+EOF
+          echo 'obj-m += suntune/' >> kernel/drivers/firmware/arm_scmi/Makefile
+          make -C kernel ARCH=arm64 LLVM=1 -j"$(nproc)" modules
+          ls -l "$dest"/*.ko
+          for ko in "$dest"/*.ko; do
             modinfo "$ko" | sed -n '1,20p'
           done
+          mkdir -p dist
+          cp "$dest"/*.ko dist/
 
       - name: Package
         run: |
           set -euxo pipefail
           mkdir -p dist
-          cp native/scmi-probe/scmi_probe.ko dist/
-          cp native/scmi-reader/scmi_reader.ko dist/
           cp kernel/.config dist/kernel.config
           cp kernel/Module.symvers dist/Module.symvers.txt
           ( cd dist && sha256sum *.ko > modules.sha256 )
