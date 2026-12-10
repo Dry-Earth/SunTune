@@ -52,10 +52,12 @@ button {
   padding: 9px 13px; border-radius: 10px; font-size: 13px; font-weight: 500;
 }
 button:active { transform: translateY(1px); }
+button:disabled { opacity: .55; cursor: progress; }
 button.ghost { background: transparent; border-color: var(--line); color: var(--muted); }
 button.armed { border-color: var(--danger); color: var(--danger); box-shadow: 0 0 0 1px var(--danger) inset; }
 button.warn { border-color: #5a4524; background: #2a2116; color: var(--warn); }
 button.danger { border-color: #5a2424; background: #2a1616; color: var(--danger); }
+button.busy { opacity: .75; border-color: var(--warn); color: var(--warn); }
 pre#log {
   margin: 0; padding: 10px; min-height: 92px; max-height: 300px; overflow: auto;
   background: #070b10; border: 1px solid var(--line); border-radius: 10px;

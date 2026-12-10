@@ -8,6 +8,7 @@ const BIN_CANDIDATES = [
   "/data/adb/suntune/bin/suntune",
 ];
 const CONFIRM_MS = 5000;
+const MIN_BUSY_MS = 350;
 let BIN = BIN_CANDIDATES[0];
 let binResolved = false;
 const $ = (id) => document.getElementById(id);
@@ -337,6 +338,35 @@ function needsConfirm(cmd) {
   );
 }
 
+function needsRefresh(cmd) {
+  return (
+    cmd.includes("profile ") ||
+    cmd.includes("cdt uv") ||
+    cmd.includes("cdt restore") ||
+    cmd.includes("suntune reset")
+  );
+}
+
+function markBusy(btn, text) {
+  btn.dataset.idleLabel = btn.dataset.idleLabel || btn.textContent;
+  btn.textContent = text;
+  btn.disabled = true;
+  btn.classList.add("busy");
+}
+
+function markIdle(btn) {
+  btn.textContent = btn.dataset.idleLabel || btn.textContent;
+  delete btn.dataset.idleLabel;
+  btn.disabled = false;
+  btn.classList.remove("busy");
+}
+
+async function finishBusy(started, btn) {
+  const left = MIN_BUSY_MS - (Date.now() - started);
+  if (left > 0) await new Promise((r) => setTimeout(r, left));
+  markIdle(btn);
+}
+
 function armConfirm(btn) {
   const rec = armed.get(btn);
   if (rec && Date.now() - rec.at < CONFIRM_MS) {
@@ -369,20 +399,36 @@ document.addEventListener("click", async (ev) => {
       Math.round(CONFIRM_MS / 1000) + " 秒内再点一次");
     return;
   }
-  const label = btn.textContent;
+  const label = btn.dataset.label || btn.textContent;
   delete btn.dataset.label;
-  btn.disabled = true;
+  const started = Date.now();
+  markBusy(btn, "执行中…");
+  setStatus("执行中: " + label);
   try {
     await run(cmd, label);
   } finally {
-    btn.disabled = false;
+    await finishBusy(started, btn);
   }
   if (cmd.includes("stress")) {
-    setStatus("烤机结束，结果见下方输出");
+    setStatus("烤机结束，结果见下方输出 · " + nowShort());
   } else {
-    await refresh();
+    setStatus("完成: " + label + " · " + nowShort() + "（结果见输出）");
+    if (needsRefresh(cmd)) refresh();
   }
 });
 
-$("refresh").addEventListener("click", refresh);
-refresh();
+const refreshBtn = $("refresh");
+refreshBtn.addEventListener("click", async () => {
+  const started = Date.now();
+  markBusy(refreshBtn, "刷新中…");
+  setStatus("读取中…");
+  try {
+    await refresh();
+  } finally {
+    await finishBusy(started, refreshBtn);
+  }
+});
+
+// Do not block the first paint: detectBin()/report --json call KSU.exec
+// synchronously, which can delay DOMContentLoaded by several seconds.
+requestAnimationFrame(() => setTimeout(refresh, 0));
