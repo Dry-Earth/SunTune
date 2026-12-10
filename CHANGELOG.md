@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- WebUI 新增只读的「CDT 平台键表」：分区状态（stock / slt_enabled / legacy_v6 / corrupt）、Platform Key 7、平台版本号、完整键表、布局与校验结果、原厂备份大小与 SHA-256 前缀；不写分区。
+- `suntune report --json` 的 `cdt` 对象新增 `disk` / `key7` / `backup_status` / `platform` / `keys` / `layout` / `layout_check`；缺 `cdt_tool` 或无权限时字段为空，不影响 JSON 其他部分。
+- 说明文档补充：CPU 降压没有幅度参数（固件冷启动重算），GPU 的 `steps` 才是可选的档位。
+
 ## 0.2.1
 
 - 修复 WebUI 频率单位错误：CPU 的 `scaling_*_freq` 是 kHz、GPU 是 Hz，之前统一按 Hz 换算，显示成 `1.0 MHz / 3.2 MHz`；现在分别显示 `1.02 GHz / 3.21 GHz` 和 `650 MHz`。

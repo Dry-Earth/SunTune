@@ -231,6 +231,10 @@ gpu_json() {
 		"$(json_escape "$dfgov")"
 }
 
+cdt_field() {
+	printf '%s\n' "${2:-}" | sed -n "s/^$1=//p" | head -n 1
+}
+
 cdt_json() {
 	dev=$(cdt_dev 2>/dev/null || true)
 	if [ -n "$dev" ]; then present=true; else present=false; fi
@@ -243,9 +247,30 @@ cdt_json() {
 		sha=""
 		size=0
 	fi
-	printf '{"device":"%s","present":%s,"backup":"%s","backup_exists":%s,"backup_sha256":"%s","backup_size":%s}' \
+	disk=""
+	key7=""
+	bstatus=""
+	platform=""
+	keys=""
+	layout=""
+	lcheck=""
+	if [ -n "$dev" ] && [ -x "$CDT_TOOL" ]; then
+		st=$(cdt_run status "$dev" "$CDT_BACKUP" 2>/dev/null || true)
+		disk=$(cdt_field CDT_DISK "$st")
+		key7=$(cdt_field CDT_KEY7 "$st")
+		bstatus=$(cdt_field CDT_BACKUP_STATUS "$st")
+		platform=$(cdt_field CDT_PLATFORM "$st")
+		keys=$(cdt_field CDT_KEYS "$st")
+		layout=$(cdt_field CDT_LAYOUT "$st")
+		lcheck=$(cdt_field CDT_LAYOUT_CHECK "$st")
+	fi
+	printf '{"device":"%s","present":%s,"backup":"%s","backup_exists":%s,"backup_sha256":"%s","backup_size":%s,' \
 		"$(json_escape "$dev")" "$present" "$(json_escape "$CDT_BACKUP")" "$backed" \
 		"$(json_escape "$sha")" "$(num_or_null "$size")"
+	printf '"disk":"%s","key7":"%s","backup_status":"%s","platform":"%s","keys":"%s","layout":"%s","layout_check":"%s"}' \
+		"$(json_escape "$disk")" "$(json_escape "$key7")" "$(json_escape "$bstatus")" \
+		"$(json_escape "$platform")" "$(json_escape "$keys")" "$(json_escape "$layout")" \
+		"$(json_escape "$lcheck")"
 }
 
 json_report() {

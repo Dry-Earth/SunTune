@@ -22,7 +22,7 @@
 | 命令 | 作用 |
 |---|---|
 | `suntune analyze` | CPU/GPU/热区/内核完整报告 |
-| `suntune report --json` | WebUI 使用的结构化报告 |
+| `suntune report --json` | WebUI 使用的结构化报告（含 CDT 键表状态） |
 | `suntune profile performance` | CPU 锁最高频、GPU 锁 pwrlevel 0 |
 | `suntune profile powersave` | CPU/GPU 降频上限 |
 | `suntune profile balanced` / `reset` | 恢复首次保存的原厂设置 |
@@ -42,13 +42,13 @@
 | `node tools/dts-tune.mjs uv` | 生成 GPU 降压 DTS（源码模式） |
 | `node tools/dts-tune.mjs oc` | 生成 GPU 同电压超频 DTS（源码模式） |
 
-模块内还带一个 KernelSU / APatch WebUI，可以直接看 CPU/GPU/温度并点按 profile。刷新只更新顶部状态行，命令输出保留在「输出」区；performance、CDT 写入/还原、reset 需要在 5 秒内点两次确认（不依赖系统对话框）。
+模块内还带一个 KernelSU / APatch WebUI，可以直接看 CPU/GPU/热区、CDT 平台键表和备份状态，并点按 profile。刷新只更新顶部状态行，命令输出保留在「输出」区；performance、CDT 写入/还原、reset 需要在 5 秒内点两次确认（不依赖系统对话框）。
 
 ---
 
 ## 安装
 
-1. 从 **Actions → build → 最新一次运行** 下载 `SunTune-module` artifact，或从 Release 下载 `SunTune-0.2.1.zip`。
+1. 从 **Actions → build → 最新一次运行** 下载 `SunTune-module` artifact，或从 Release 下载 `SunTune-0.3.0.zip`。
 2. 在 KernelSU / APatch / Magisk 管理器里安装 zip。
 3. 重启（模块本身不会自动改任何设置）。
 4. 命令行：
@@ -77,6 +77,21 @@ CDT 分区里有一张平台键表。写入 **Key 7 = 1** 后，固件在**冷�
 - 写入后必须**重启**才生效；
 - 只改 CDT，不改 boot/dtbo/vendor；
 - 备份和还原都在 App/CLI 外部完成，不依赖系统是否能进桌面。
+
+### 在 WebUI 里看键表
+
+WebUI 的「CDT / 冷启动降压」卡片会直接列出（等价于只读的 `suntune cdt status`，不会写分区）：
+
+- 分区状态：`stock` 原厂 / `slt_enabled` 已启用 / `legacy_v6` 需还原 / `corrupt` 损坏
+- `Platform Key 7`：`0` 未开启，`1` 已开启
+- 平台版本号与完整键表，例如 `2=9  7=0 (SLT/ACD)`
+- 布局与校验结果（`cdb_v7 · confirmed`）、原厂备份大小和 SHA-256 前缀
+
+### 降多少？能选吗？
+
+不能选。`cdt uv` 只有一个动作：把 Key 7 写成 1，固件在冷启动做 SLT/ACD 时自己决定每个频点降多少；用户态没有档位、没有 mV 参数，`CDT_KEYS` 里其他键也不会被改动。
+
+CPU 侧只有「开」和「还原」两个状态；想要可调幅度只能走 GPU：vendor_boot 补丁的 `steps` 才是可选的 RPMh 档位数（1 档起）。
 
 ### 操作顺序
 
@@ -242,7 +257,7 @@ Actions 里的 **dts-patch** 也能直接下载 `.dtsi` / `.patch`。
 - 编译 `cdt_tool`、`suntune-stress`（arm64）
 - 校验 `sh -n`、`node --check`
 - 用真实 `sun-gpu-pwrlevels.dtsi` 跑 DTS 解析/UV/OC smoke test
-- 打包 `SunTune-0.2.1.zip` 并上传 artifact
+- 打包 `SunTune-0.3.0.zip` 并上传 artifact
 - 打 `v*` tag 时自动发布 Release
 
 ### 本地
@@ -260,7 +275,7 @@ $CC --target=aarch64-linux-android30 -std=gnu11 -O3 -Wall -Wextra \
   -o module/bin/suntune-stress native/stress/stress.c
 
 chmod +x module/bin/*
-(cd module && zip -r9 ../SunTune-0.2.1.zip .)
+(cd module && zip -r9 ../SunTune-0.3.0.zip .)
 ```
 
 ---

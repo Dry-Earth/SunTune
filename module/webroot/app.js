@@ -222,11 +222,61 @@ function renderThermal(list) {
     <tbody>${rows}</tbody></table>`;
 }
 
+const CDT_DISK_LABEL = {
+  stock: "原厂 (stock)",
+  slt_enabled: "已启用 SLT/ACD",
+  empty: "空 (empty)",
+  legacy_v6: "legacy v6，需还原",
+  corrupt: "损坏 (corrupt)",
+};
+
+function renderKeyTable(keys) {
+  if (!keys || keys === "none") return "none";
+  return String(keys)
+    .split(",")
+    .filter(Boolean)
+    .map((pair) => {
+      const [k, v] = pair.split(":");
+      return k === "7" ? `${k}=${v} (SLT/ACD)` : `${k}=${v}`;
+    })
+    .join("　");
+}
+
+function renderCdt(c) {
+  const box = $("cdt");
+  if (!box) return;
+  if (!c || !c.present) {
+    box.innerHTML = '<p class="muted">没有找到 cdt 分区</p>';
+    return;
+  }
+  const disk = c.disk ? (CDT_DISK_LABEL[c.disk] || c.disk) : "读取失败（需要 root）";
+  let key7 = "未读到";
+  if (c.key7 === "1") key7 = "1 · 已开启，下次冷启动生效";
+  else if (c.key7 === "0") key7 = "0 · 未开启";
+  else if (c.key7 === "absent") key7 = "不存在";
+  const backup = c.backup_exists
+    ? `${c.backup_size} 字节 · ${esc(String(c.backup_sha256 || "").slice(0, 16))}…`
+    : "没有备份";
+  const platform = c.platform && c.platform !== "none" ? c.platform : "-";
+  const layout = c.layout ? `${c.layout} · ${c.layout_check || "-"}` : "-";
+  box.innerHTML = `<table>
+    <tbody>
+      <tr><th>分区状态</th><td>${esc(disk)}</td></tr>
+      <tr><th>Platform Key 7</th><td>${esc(key7)}</td></tr>
+      <tr><th>平台</th><td>${esc(platform)}</td></tr>
+      <tr><th>平台键表</th><td>${esc(renderKeyTable(c.keys))}</td></tr>
+      <tr><th>布局</th><td>${esc(layout)}</td></tr>
+      <tr><th>原厂备份</th><td>${backup}</td></tr>
+    </tbody>
+  </table>`;
+}
+
 function renderReport(data) {
   renderDevice(data.device || {}, data.kernel || {}, data.system || {});
   renderCpu(data.cpu);
   renderGpu(data.gpu);
   renderThermal(data.thermal);
+  renderCdt(data.cdt);
 }
 
 async function refresh() {
