@@ -63,20 +63,21 @@ jobs:
           clang/bin/clang --version
           echo "$PWD/clang/bin" >> "$GITHUB_PATH"
 
-      - name: Configure kernel (gki + sun fragments)
+      - name: Configure kernel (device config)
         run: |
           set -euxo pipefail
           cd kernel
-          make ARCH=arm64 LLVM=1 gki_defconfig
-          scripts/kconfig/merge_config.sh -m .config \
-            arch/arm64/configs/vendor/sun_perf.config \
-            arch/arm64/configs/vendor/oplus/sun_perf.config
-          scripts/config -e OPLUS_DEVICE_DTBS -e HUMMER_DTB \
-            -e DEBUG_INFO_NONE -d DEBUG_INFO_DWARF5 \
-            -d DEBUG_INFO_COMPRESSED_ZSTD -d DEBUG_INFO_BTF \
-            -d DEBUG_INFO_BTF_MODULES
+          # Use the exact config pulled from the device (/proc/config.gz).
+          # A reconstructed gki+fragments config differs in struct module
+          # options (e.g. MODULE_SCMVERSION) and the resulting module_layout
+          # CRC then rejects the module at insmod time.
+          cp "$GITHUB_WORKSPACE/native/scmi-probe/hummer.config" .config
           make ARCH=arm64 LLVM=1 olddefconfig
-          grep -E "^CONFIG_(LOCALVERSION|LOCALVERSION_AUTO|MODVERSIONS|MODULE_SIG|MODULE_SIG_PROTECT|CFI_CLANG|ARM64_4K_PAGES|DEBUG_INFO|OPLUS_DEVICE_DTBS)" .config || true
+          if ! diff -q "$GITHUB_WORKSPACE/native/scmi-probe/hummer.config" .config; then
+            echo "olddefconfig changed the config:"
+            diff -u "$GITHUB_WORKSPACE/native/scmi-probe/hummer.config" .config | head -60 || true
+          fi
+          grep -E "^CONFIG_(LOCALVERSION|LOCALVERSION_AUTO|MODVERSIONS|MODULE_SIG|MODULE_SIG_PROTECT|CFI_CLANG|ARM64_4K_PAGES|MODULE_SCMVERSION)" .config || true
           make ARCH=arm64 LLVM=1 kernelrelease
 
       - name: Build vmlinux and symbol versions
