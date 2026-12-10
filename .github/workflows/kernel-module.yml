@@ -88,23 +88,28 @@ jobs:
           wc -l Module.symvers
           grep -m3 -E "scmi_driver_register|module_layout|devm_kzalloc" Module.symvers || true
 
-      - name: Build SCMI probe module
+      - name: Build SCMI modules
         run: |
           set -euxo pipefail
-          make -C kernel ARCH=arm64 LLVM=1 \
-            M="$GITHUB_WORKSPACE/native/scmi-probe" modules
-          ls -l native/scmi-probe/*.ko
-          modinfo native/scmi-probe/scmi_probe.ko | sed -n '1,20p'
+          for mod in scmi-probe scmi-reader; do
+            make -C kernel ARCH=arm64 LLVM=1 \
+              M="$GITHUB_WORKSPACE/native/$mod" modules
+          done
+          ls -l native/scmi-probe/*.ko native/scmi-reader/*.ko
+          for ko in native/scmi-probe/*.ko native/scmi-reader/*.ko; do
+            modinfo "$ko" | sed -n '1,20p'
+          done
 
       - name: Package
         run: |
           set -euxo pipefail
           mkdir -p dist
           cp native/scmi-probe/scmi_probe.ko dist/
+          cp native/scmi-reader/scmi_reader.ko dist/
           cp kernel/.config dist/kernel.config
           cp kernel/Module.symvers dist/Module.symvers.txt
-          ( cd dist && sha256sum scmi_probe.ko > scmi_probe.ko.sha256 )
-          cat dist/scmi_probe.ko.sha256
+          ( cd dist && sha256sum *.ko > modules.sha256 )
+          cat dist/modules.sha256
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
