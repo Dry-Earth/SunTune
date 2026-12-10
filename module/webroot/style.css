@@ -37,11 +37,12 @@ h2 { font-size: 15px; margin: 0 0 10px; color: var(--accent); font-weight: 600; 
 .hero-row { display: flex; gap: 10px; align-items: baseline; }
 .hero-row .label { color: var(--muted); width: 52px; flex: none; }
 .hero-row span:last-child { word-break: break-all; }
-.grid { display: grid; grid-template-columns: 1fr; gap: 12px; }
-@media (min-width: 760px) { .grid { grid-template-columns: 1fr 1fr; } }
+.grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; }
+@media (min-width: 760px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.grid > .card { min-width: 0; }
 .table-wrap { overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 th { color: var(--muted); font-weight: 500; }
 tr:last-child td { border-bottom: 0; }
 .muted { color: var(--muted); font-size: 12px; margin: 6px 0 0; }
@@ -52,6 +53,7 @@ button {
 }
 button:active { transform: translateY(1px); }
 button.ghost { background: transparent; border-color: var(--line); color: var(--muted); }
+button.armed { border-color: var(--danger); color: var(--danger); box-shadow: 0 0 0 1px var(--danger) inset; }
 button.warn { border-color: #5a4524; background: #2a2116; color: var(--warn); }
 button.danger { border-color: #5a2424; background: #2a1616; color: var(--danger); }
 pre#log {
@@ -60,8 +62,8 @@ pre#log {
   color: #b9c7d8; font-size: 12px; white-space: pre-wrap; word-break: break-all;
 }
 .pill {
-  display: inline-block; padding: 1px 7px; border-radius: 99px; font-size: 11px;
-  background: #122c3d; color: var(--accent); margin-left: 6px;
+  display: inline-block; padding: 1px 6px; border-radius: 99px; font-size: 10px;
+  background: #122c3d; color: var(--accent); margin-left: 4px;
 }
 .bad { color: var(--danger); }
 .good { color: var(--accent-2); }
