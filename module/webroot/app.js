@@ -44,9 +44,24 @@ function normalize(r) {
   return r;
 }
 
+// SukiSU/KSU WebUI bridges may expose only the last line of stdout.
+// Encode the full output as a single base64 line and decode it here.
+function decodeOneLine(r) {
+  if (typeof r !== "string") return r;
+  const t = r.trim();
+  if (!t) return "";
+  try {
+    const bytes = Uint8Array.from(atob(t), (c) => c.charCodeAt(0));
+    return new TextDecoder().decode(bytes);
+  } catch (e) {
+    return r;
+  }
+}
+
 async function execRaw(cmd) {
-  const r = KSU.exec(cmd);
-  return normalize(r && typeof r.then === "function" ? await r : r);
+  const wrapped = "(" + cmd + ") 2>&1 | base64 -w0";
+  const r = KSU.exec(wrapped);
+  return normalize(decodeOneLine(r && typeof r.then === "function" ? await r : r));
 }
 
 async function detectBin() {

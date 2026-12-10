@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1
+
+- 修复 WebUI 命令输出在 SukiSU Nova 上只显示最后一行的问题：桥接接口只返回 stdout 末行，WebUI 现在将完整输出编码为单行 base64 后再解码展示。
+- “查看状态”等按钮现在可以在输出区显示完整的多行 CDT 状态，不再只有最后一行。
+
 ## 0.3.0
 
 - WebUI 新增只读的「CDT 平台键表」：分区状态（stock / slt_enabled / legacy_v6 / corrupt）、Platform Key 7、平台版本号、完整键表、布局与校验结果、原厂备份大小与 SHA-256 前缀；不写分区。
