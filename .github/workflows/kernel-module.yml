@@ -104,6 +104,9 @@ jobs:
             echo 'obj-m += scmi_reader.o'
             echo 'ccflags-y += -I$(srctree)/drivers/firmware/arm_scmi'
           } > "$dest/Makefile"
+          # vmlinux alone does not generate scripts/module.lds; without it the
+          # %.ko pattern rule in Makefile.modfinal is discarded.
+          make -C kernel ARCH=arm64 LLVM=1 modules_prepare
           make -C kernel ARCH=arm64 LLVM=1 -j"$(nproc)" \
             M=drivers/misc/suntune modules
           ls -l "$dest"/*.ko
