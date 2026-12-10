@@ -1,0 +1,108 @@
+name: kernel-module
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_ref:
+        description: "LineageOS kernel commit (from uname -r g<sha>)"
+        default: "01ee97578159bc9cb2a60f559d20510ce33add6a"
+      clang_version:
+        description: "AOSP clang prebuilt directory"
+        default: "clang-r596125"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev \
+            lz4 zstd cpio rsync device-tree-compiler dwarves kmod
+
+      - name: Clone LineageOS kernel at the device commit
+        run: |
+          set -euxo pipefail
+          git clone --depth 1 --branch lineage-24.0 \
+            https://github.com/LineageOS/android_kernel_oneplus_sm8750 kernel
+          cd kernel
+          git fetch --depth 1 origin "${{ inputs.kernel_ref }}"
+          git checkout --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+
+      - name: Fetch AOSP clang prebuilt
+        run: |
+          set -euxo pipefail
+          ok=0
+          for ref in refs/heads/main refs/heads/android17-release refs/heads/android16-release; do
+            url="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/$ref/${{ inputs.clang_version }}.tar.gz"
+            if curl -fsSL --retry 3 --retry-all-errors -o clang.tar.gz "$url"; then
+              echo "fetched from $ref"
+              ok=1
+              break
+            fi
+          done
+          test "$ok" = 1
+          mkdir -p clang
+          tar -xzf clang.tar.gz -C clang
+          clang/bin/clang --version
+          echo "$PWD/clang/bin" >> "$GITHUB_PATH"
+
+      - name: Configure kernel (gki + sun fragments)
+        run: |
+          set -euxo pipefail
+          cd kernel
+          make ARCH=arm64 LLVM=1 gki_defconfig
+          scripts/kconfig/merge_config.sh -m .config \
+            arch/arm64/configs/vendor/sun_perf.config \
+            arch/arm64/configs/vendor/oplus/sun_perf.config
+          scripts/config -e OPLUS_DEVICE_DTBS -e HUMMER_DTB \
+            -e DEBUG_INFO_NONE -d DEBUG_INFO_DWARF5 \
+            -d DEBUG_INFO_COMPRESSED_ZSTD -d DEBUG_INFO_BTF \
+            -d DEBUG_INFO_BTF_MODULES
+          make ARCH=arm64 LLVM=1 olddefconfig
+          grep -E "^CONFIG_(LOCALVERSION|LOCALVERSION_AUTO|MODVERSIONS|MODULE_SIG|MODULE_SIG_PROTECT|CFI_CLANG|ARM64_4K_PAGES|DEBUG_INFO|OPLUS_DEVICE_DTBS)" .config || true
+          make ARCH=arm64 LLVM=1 kernelrelease
+
+      - name: Build vmlinux and Module.symvers
+        run: |
+          set -euxo pipefail
+          cd kernel
+          make ARCH=arm64 LLVM=1 -j"$(nproc)" vmlinux
+          test -s Module.symvers
+          wc -l Module.symvers
+          grep -m3 -E "scmi_driver_register|module_layout|devm_kzalloc" Module.symvers || true
+
+      - name: Build SCMI probe module
+        run: |
+          set -euxo pipefail
+          make -C kernel ARCH=arm64 LLVM=1 \
+            M="$GITHUB_WORKSPACE/native/scmi-probe" modules
+          ls -l native/scmi-probe/*.ko
+          modinfo native/scmi-probe/scmi_probe.ko | sed -n '1,20p'
+
+      - name: Package
+        run: |
+          set -euxo pipefail
+          mkdir -p dist
+          cp native/scmi-probe/scmi_probe.ko dist/
+          cp kernel/.config dist/kernel.config
+          cp kernel/Module.symvers dist/Module.symvers.txt
+          ( cd dist && sha256sum scmi_probe.ko > scmi_probe.ko.sha256 )
+          cat dist/scmi_probe.ko.sha256
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: scmi-probe-${{ github.run_number }}
+          path: dist/*
+          retention-days: 30
