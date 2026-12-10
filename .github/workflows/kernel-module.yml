@@ -79,13 +79,16 @@ jobs:
           grep -E "^CONFIG_(LOCALVERSION|LOCALVERSION_AUTO|MODVERSIONS|MODULE_SIG|MODULE_SIG_PROTECT|CFI_CLANG|ARM64_4K_PAGES|DEBUG_INFO|OPLUS_DEVICE_DTBS)" .config || true
           make ARCH=arm64 LLVM=1 kernelrelease
 
-      - name: Build vmlinux and Module.symvers
+      - name: Build vmlinux and symbol versions
         run: |
           set -euxo pipefail
           cd kernel
           make ARCH=arm64 LLVM=1 -j"$(nproc)" vmlinux
+          # 6.6 writes vmlinux.symvers; external modules look for Module.symvers
+          cp -f vmlinux.symvers Module.symvers
           test -s Module.symvers
           wc -l Module.symvers
+          head -2 Module.symvers
           grep -m3 -E "scmi_driver_register|module_layout|devm_kzalloc" Module.symvers || true
 
       - name: Build SCMI modules
